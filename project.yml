@@ -1,0 +1,61 @@
+name: SelectaMac
+options:
+  bundleIdPrefix: de.wollschlaeger
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    CODE_SIGN_STYLE: Automatic
+    # Apple Developer team used for code signing.
+    DEVELOPMENT_TEAM: 8LV3888LLM
+targets:
+  SelectaMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Selecta
+    info:
+      path: Selecta/Info.plist
+      properties:
+        CFBundleDisplayName: Selecta
+        CFBundleName: Selecta
+        CFBundleIconName: AppIcon
+        LSApplicationCategoryType: public.app-category.photography
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        NSPhotoLibraryUsageDescription: "Selecta reads your library only to import the albums you choose for culling, and adds photos only when you use \"Add to Photos album\" during export."
+        NSPhotoLibraryAddUsageDescription: "Selecta adds the photos you export to an album in your Photos library, if you ask it to."
+        NSHumanReadableCopyright: "© Selecta"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.wollschlaeger.selectamac
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        COMBINE_HIDPI_IMAGES: YES
+  SelectaMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - SelectaMacTests
+    dependencies:
+      - target: SelectaMac
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: de.wollschlaeger.selectamac.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/SelectaMac.app/Contents/MacOS/SelectaMac
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  SelectaMac:
+    build:
+      targets:
+        SelectaMac: all
+        SelectaMacTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - SelectaMacTests

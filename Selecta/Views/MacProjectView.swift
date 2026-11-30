@@ -1,0 +1,502 @@
+import SwiftUI
+import AppKit
+
+/// Opens one project via the shared `Library` engine (same call as iOS'
+/// `openProject`) and shows its photos in a keyboard-driven grid — the
+/// Mac-native equivalent of GridScreen, built for mouse + keyboard instead
+/// of touch.
+///
+/// Actions (numbering, posting order, preview, remove from project, sort,
+/// map) live on `MacProjectActions`, published as the focused scene value
+/// `\.macProjectActions` so menu commands can call them; the same names are
+/// mirrored as methods on this view.
+struct MacProjectView: View {
+    @Bindable var library: Library
+    let project: ProjectRecord
+    /// True right after the project was created: go straight to choosing
+    /// where its photos come from (like iOS), instead of an empty grid.
+    let offerAddPhotos: Bool
+    /// Called once the add-photos chooser was offered, so it isn't offered
+    /// again the next time this project is selected.
+    let onOfferedAddPhotos: () -> Void
+
+    @State private var actions: MacProjectActions
+
+    init(
+        library: Library,
+        project: ProjectRecord,
+        offerAddPhotos: Bool = false,
+        onOfferedAddPhotos: @escaping () -> Void = {}
+    ) {
+        self.library = library
+        self.project = project
+        self.offerAddPhotos = offerAddPhotos
+        self.onOfferedAddPhotos = onOfferedAddPhotos
+        _actions = State(initialValue: MacProjectActions(library: library))
+    }
+
+    @State private var showFolderImporter = false
+    @State private var showAlbumBrowser = false
+    /// "Add Photos to …" chooser: Photos Library or Folder / SD Card.
+    @State private var showAddPhotosChooser = false
+    @State private var showExport = false
+    @State private var loupeItemID: String?
+    /// Order the loupe steps through when opened from the list (which can
+    /// sort by columns the Library can't); nil = the Library's order.
+    @State private var loupeOrder: [String]?
+    @AppStorage(SettingsKeys.projectLayout) private var layoutRaw = MacProjectLayout.grid.rawValue
+    /// New value → a fresh loupe (used to jump to a photo picked on the map
+    /// while the loupe is already open).
+    @State private var loupeSession = UUID()
+    @State private var shareCoordinator = MacShareCoordinator()
+    @State private var showCreateAlbumAlert = false
+    @State private var createAlbumName = "Selecta Album"
+    @State private var albumResultMessage: String?
+    /// Non-nil → "Name Already Used" is up for this album name.
+    @State private var albumNameClash: String?
+
+    var body: some View {
+        projectBody
+        .focusedSceneValue(\.macProjectFileActions, fileActions)
+        // Edit ▸ Select All / Undo stay the system items (so text fields keep
+        // them); the grid and loupe answer them here.
+        .onCommand(#selector(NSResponder.selectAll(_:)), perform: selectAllAction)
+        // ⌘Z has exactly one path: the system Edit ▸ Undo item lands here
+        // (the toolbar button binds no key). While numbering it takes the
+        // last number back, otherwise the last rating / flag change.
+        .onCommand(Selector(("undo:")), perform: actions.canUndo ? { actions.undo() } : nil)
+        .sheet(isPresented: $actions.isShowingProjectMap) {
+            MacProjectMapView(
+                title: project.name,
+                items: library.items,
+                onSelect: { id in openFromMap(id) },
+                filter: MapFilter(folder: library.projectFolder)
+            )
+        }
+        // Duplicate album name: explain, then reopen the prompt with the
+        // typed name still in it.
+        .alert("Name Already Used", isPresented: Binding(
+            get: { albumNameClash != nil },
+            set: { if !$0 { albumNameClash = nil } }
+        )) {
+            Button("OK", role: .cancel) {
+                albumNameClash = nil
+                presentAfterDismiss { showCreateAlbumAlert = true }
+            }
+        } message: {
+            Text("An album called “\(albumNameClash ?? "")” already exists. Choose another name.")
+        }
+    }
+
+    private var projectBody: some View {
+        ZStack {
+            Group {
+                if library.isLoading {
+                    ProgressView("Opening project…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if library.isSelectingFromGallery {
+                    MacPickingView(library: library)
+                } else if library.items.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Photos Yet", systemImage: "photo.badge.plus")
+                    } description: {
+                        Text("Add photos from your Photos library, a folder or an SD card to start culling.")
+                    } actions: {
+                        HStack(spacing: 12) {
+                            Button("Photos Library…") { addFromPhotos() }
+                            Button("Folder or SD Card…") { addFromFolder() }
+                        }
+                        .controlSize(.large)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if layoutRaw == MacProjectLayout.list.rawValue {
+                    MacListView(library: library, actions: actions, isActive: loupeItemID == nil) { id, order in
+                        loupeOrder = order
+                        loupeItemID = id
+                    }
+                } else {
+                    MacGridView(library: library, actions: actions) { id in
+                        loupeOrder = nil
+                        loupeItemID = id
+                    }
+                    .background(MacThumbnailZoomKeyMonitor(isEnabled: loupeItemID == nil))
+                }
+            }
+            if let loupeItemID {
+                MacLoupeView(
+                    library: library,
+                    itemIDs: loupeIDs,
+                    currentID: loupeItemID,
+                    onClose: { self.loupeItemID = nil }
+                )
+                .id(loupeSession)
+                .transition(.identity)
+            }
+        }
+        // Non-blocking note (e.g. sidecars couldn't be written). Floats over
+        // the content so nothing shifts when it appears or goes.
+        .overlay(alignment: .bottom) {
+            if let note = library.infoNote {
+                MacInfoNote(text: note) { library.infoNote = nil }
+                    .padding(.bottom, 16)
+                    .transition(.opacity)
+            }
+        }
+        .navigationTitle(project.name)
+        // Five fixed items, so nothing overflows at the minimum window width
+        // and nothing moves: items only ever enable/disable, never appear.
+        // Rarer actions (map, preview) sit in the "More" menu; all of them
+        // are also in the menu bar.
+        .toolbar {
+            ToolbarItem {
+                // No .keyboardShortcut: Edit ▸ Undo owns ⌘Z (see onCommand),
+                // so the key can never fire twice.
+                Button {
+                    actions.undo()
+                } label: {
+                    Label("Undo", systemImage: "arrow.uturn.backward")
+                }
+                .help(actions.isNumbering ? "Undo last number (⌘Z)" : "Undo (⌘Z)")
+                .shortcutHint(actions.isNumbering ? ShortcutCatalog.undoLastNumber : ShortcutCatalog.undo,
+                              alignment: .bottomTrailing, outset: 0)
+                .disabled(!actions.canUndo)
+            }
+            ToolbarItem {
+                Menu {
+                    Button("From Photos Library…") { addFromPhotos() }
+                    Button("From Folder or SD Card…") { addFromFolder() }
+                } label: {
+                    Label("Add Photos", systemImage: "plus.rectangle.on.folder")
+                }
+                .help("Add Photos")
+                .disabled(library.isLoading || library.isSelectingFromGallery)
+            }
+            ToolbarItem {
+                Button {
+                    showPostingOrder()
+                } label: {
+                    Label("Posting Order", systemImage: "list.number")
+                }
+                .help("Posting Order: arrange, preview and share in order")
+                .shortcutHint(ShortcutCatalog.postingOrder, alignment: .bottomTrailing, outset: 0)
+                .disabled(library.isSelectingFromGallery || library.items.isEmpty)
+            }
+            ToolbarItem {
+                Menu {
+                    Button("Share Selected…") {
+                        shareCoordinator.begin(selectionOrAll)
+                    }
+                    .disabled(library.selection.isEmpty)
+                    Button("Share Numbered in Order…") {
+                        shareInOrder(library.numberedItems)
+                    }
+                    .disabled(library.numberedItems.isEmpty)
+                    Button("Create Album from Selected…") {
+                        promptCreateAlbum()
+                    }
+                    .disabled(library.selection.isEmpty)
+                    Divider()
+                    Button("Export…") {
+                        showExport = true
+                    }
+                } label: {
+                    Label("Share and Export", systemImage: "square.and.arrow.up")
+                }
+                .help("Share and Export")
+                .disabled(library.isSelectingFromGallery || library.items.isEmpty)
+            }
+            ToolbarItem {
+                Menu {
+                    Button("Project Map") { openProjectMap() }
+                    Button("Preview Posts") { showPreview() }
+                        .disabled(!actions.hasNumberedPhotos)
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+                .menuIndicator(.hidden)
+                .help("More")
+                .disabled(library.isSelectingFromGallery || library.items.isEmpty)
+            }
+        }
+        .background(MacShareAnchor(coordinator: shareCoordinator))
+        .focusedSceneValue(\.macProjectActions, actions)
+        .sheet(isPresented: $actions.isShowingPostingOrder) {
+            MacPostingOrderSheet(library: library, actions: actions) { items in
+                shareInOrder(items)
+            }
+        }
+        .sheet(isPresented: $actions.isShowingPreview) {
+            MacPostPreviewView(title: project.name, items: library.numberedItems)
+        }
+        .alert(actions.removeTitle, isPresented: $actions.isConfirmingRemove) {
+            Button("Remove", role: .destructive) { actions.confirmRemove() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("They stay in your Photos library or on the card. Only this project forgets them.")
+        }
+        .alert("Posting Order", isPresented: $actions.isShowingSetNumber) {
+            TextField("Number", text: $actions.setNumberText)
+            Button("Set") { actions.applySetNumber() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text(actions.setNumberMessage)
+        }
+        .confirmationDialog("Remove all numbers in this project?", isPresented: $actions.isConfirmingClearAllNumbers) {
+            Button("Clear All Numbers", role: .destructive) { actions.clearAllNumbers() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("The photos stay in the project. Only their posting numbers go.")
+        }
+        .onChange(of: library.isSelectingFromGallery) { _, picking in
+            if picking { actions.setNumbering(false) }
+        }
+        .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { result in
+            guard case .success(let url) = result else { return }
+            library.beginAddingPhotos(to: project)
+            library.openCard(pickedURL: url)
+        }
+        .sheet(isPresented: $showAlbumBrowser) {
+            MacAlbumBrowserView { albumID in
+                openAlbum(albumID)
+            }
+        }
+        .sheet(isPresented: $showExport) {
+            MacExportView(library: library, fixedItems: library.selection.isEmpty ? nil : selectionOrAll)
+        }
+        .alert("New Album", isPresented: $showCreateAlbumAlert) {
+            TextField("Album name", text: $createAlbumName)
+            Button("Create") { createAlbum() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Creates a new album in your Photos library (not a Shared Album) with the \(library.selection.count) selected photo\(library.selection.count == 1 ? "" : "s").")
+        }
+        .alert("Create Album", isPresented: Binding(
+            get: { albumResultMessage != nil },
+            set: { if !$0 { albumResultMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(albumResultMessage ?? "")
+        }
+        .alert("Share", isPresented: Binding(
+            get: { shareCoordinator.errorMessage != nil },
+            set: { if !$0 { shareCoordinator.errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(shareCoordinator.errorMessage ?? "")
+        }
+        .task(id: project.persistentModelID) {
+            library.openProject(project)
+            if offerAddPhotos {
+                onOfferedAddPhotos()
+                // The New Project prompt is still closing; an alert asked for
+                // in the same moment would be dropped.
+                presentAfterDismiss { showAddPhotosChooser = true }
+            }
+        }
+        .confirmationDialog(
+            "Add Photos to “\(project.name)”",
+            isPresented: $showAddPhotosChooser
+        ) {
+            // Wait for the dialog to close before the next panel opens.
+            Button("Photos Library…") { presentAfterDismiss(addFromPhotos) }
+            Button("Folder or SD Card…") { presentAfterDismiss(addFromFolder) }
+            Button("Not Now", role: .cancel) { }
+        } message: {
+            Text("Choose where the photos come from. Nothing is copied.")
+        }
+        .alert(
+            "Couldn't open",
+            isPresented: Binding(
+                get: { library.loadError != nil },
+                set: { if !$0 { library.loadError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(library.loadError ?? "")
+        }
+    }
+
+    /// The loupe's photos: the list's order when it opened the loupe (still
+    /// limited to what the filters show), else the Library's.
+    private var loupeIDs: [String] {
+        let visible = library.filteredItems.map(\.id)
+        guard let loupeOrder else { return visible }
+        let shown = Set(visible)
+        return loupeOrder.filter { shown.contains($0) }
+    }
+
+    // MARK: Named actions (mirrors of MacProjectActions, for callers that
+    // hold the view rather than the focused value)
+
+    func toggleNumbering() { actions.toggleNumbering() }
+    func showPostingOrder() { actions.showPostingOrder() }
+    func showPreview() { actions.showPreview() }
+    func removeSelectionFromProject() { actions.removeSelectionFromProject() }
+    func setNumberForSelection() { actions.setNumberForSelection() }
+    func setSort(_ key: SortKey) { actions.setSort(key) }
+    /// Shows this project's located photos; clicking one opens it.
+    func openProjectMap() { actions.openProjectMap() }
+
+    // MARK: Menu bar hooks
+
+    /// File-menu actions of this project (nil = unavailable right now).
+    private var fileActions: MacProjectFileActions {
+        let idle = !library.isLoading && !library.isSelectingFromGallery
+        let hasItems = idle && !library.items.isEmpty
+        let hasSelection = hasItems && !library.selection.isEmpty
+        return MacProjectFileActions(
+            addFromFolder: idle ? { addFromFolder() } : nil,
+            addFromPhotos: idle ? { addFromPhotos() } : nil,
+            export: hasItems ? { showExport = true } : nil,
+            share: hasSelection ? { shareCoordinator.begin(selectionOrAll) } : nil,
+            shareNumbered: hasItems && !library.numberedItems.isEmpty ? { shareInOrder(library.numberedItems) } : nil,
+            createAlbum: hasSelection ? { promptCreateAlbum() } : nil
+        )
+    }
+
+    // MARK: Adding photos (toolbar, empty state, chooser and File menu)
+
+    /// Pick a folder or SD card; `beginAddingPhotos` runs once one is chosen.
+    private func addFromFolder() {
+        showFolderImporter = true
+    }
+
+    /// Browse the Photos library to select photos for this project.
+    private func addFromPhotos() {
+        library.beginAddingPhotos(to: project)
+        showAlbumBrowser = true
+    }
+
+    /// ⌘A in the grid (not in the loupe, not while numbering).
+    private var selectAllAction: (() -> Void)? {
+        guard loupeItemID == nil, !actions.isNumbering, !library.isLoading else { return nil }
+        return { library.selection = Set(library.filteredItems.map(\.id)) }
+    }
+
+    /// A pin was clicked on the project map: show that photo in the loupe,
+    /// first clearing grid filters (then the folder) if they hide it.
+    private func openFromMap(_ id: String) {
+        guard library.item(id: id) != nil else { return }
+        if !library.filteredItems.contains(where: { $0.id == id }) { library.clearFilters() }
+        if !library.filteredItems.contains(where: { $0.id == id }) { library.projectFolder = .all }
+        actions.setNumbering(false)
+        loupeOrder = nil
+        loupeItemID = id
+        loupeSession = UUID()
+    }
+
+    /// SwiftUI can drop an alert requested in the same tick the previous one
+    /// dismisses; a short delay lets the dismissal finish first.
+    private func presentAfterDismiss(_ action: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: action)
+    }
+
+    /// Shares photos as files in posting order through the Mac share picker.
+    private func shareInOrder(_ items: [CardItem]) {
+        shareCoordinator.begin(items.sorted { ($0.postOrder ?? .max) < ($1.postOrder ?? .max) })
+    }
+
+    private var selectionOrAll: [CardItem] {
+        library.items.filter { library.selection.contains($0.id) }
+    }
+
+    private func openAlbum(_ albumID: String) {
+        Task {
+            let result = await PhotoLibrarySource.shared.loadItems(albumID: albumID)
+            guard !result.items.isEmpty else {
+                library.loadError = "That album is empty or couldn't be loaded from your Photos library."
+                return
+            }
+            library.openPhotoAlbum(albumID: albumID, title: result.title, items: result.items)
+        }
+    }
+
+    private func promptCreateAlbum() {
+        createAlbumName = project.name
+        showCreateAlbumAlert = true
+    }
+
+    private func createAlbum() {
+        let name = createAlbumName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if MacAlbumNames.isTaken(name) {
+            // createAlbumName keeps the typed text for the reopened prompt.
+            presentAfterDismiss { albumNameClash = name }
+            return
+        }
+        let items = selectionOrAll
+        Task {
+            do {
+                let (added, failed) = try await PhotosSaver.createAlbum(named: name, from: items)
+                albumResultMessage = failed == 0
+                    ? "Added \(added) photo\(added == 1 ? "" : "s") to “\(name)”."
+                    : "Added \(added) to “\(name)” — \(failed) couldn't be added."
+            } catch {
+                albumResultMessage = "Couldn't create the album: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+// MARK: - Focused File-menu actions
+
+/// File-menu actions of the open project, published as a focused scene value
+/// for `SelectaCommands`. Nil closures are unavailable right now.
+struct MacProjectFileActions {
+    var addFromFolder: (() -> Void)?
+    var addFromPhotos: (() -> Void)?
+    var export: (() -> Void)?
+    var share: (() -> Void)?
+    var shareNumbered: (() -> Void)?
+    var createAlbum: (() -> Void)?
+}
+
+private struct MacProjectFileActionsKey: FocusedValueKey {
+    typealias Value = MacProjectFileActions
+}
+
+extension FocusedValues {
+    var macProjectFileActions: MacProjectFileActions? {
+        get { self[MacProjectFileActionsKey.self] }
+        set { self[MacProjectFileActionsKey.self] = newValue }
+    }
+}
+
+/// Small dismissible note shown over the project content. Hides itself
+/// after a few seconds; never blocks input to the grid underneath.
+struct MacInfoNote: View {
+    let text: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "info.circle")
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.callout)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(maxWidth: 520)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.separator, lineWidth: 0.5))
+        .task(id: text) {
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            if !Task.isCancelled { onDismiss() }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+.DS_Store
+SelectaMac.xcodeproj/
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
