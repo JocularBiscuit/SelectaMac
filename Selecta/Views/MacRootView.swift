@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import AppKit
 
 /// Root window: a projects sidebar (like the iOS app's "photo albums" home
 /// screen) and a detail pane that opens whichever project is selected.
@@ -35,6 +36,13 @@ struct MacRootView: View {
     /// Non-nil → "Delete “name”?" is up. Held by id, not by row, so nothing
     /// about the row (or the one that slides into its place) drives it.
     @State private var pendingDelete: MacProjectDeletion?
+    /// True when the open project was chosen with the arrow keys in the
+    /// sidebar: then the sidebar keeps focus so browsing goes on. A click
+    /// (or any other way of opening) sends keys to the photos.
+    @State private var openedFromSidebarKeys = false
+    /// Each new value moves keyboard focus back into the open project's
+    /// photos (after the window's own alerts and sheets close).
+    @State private var contentFocusRequest = 0
 
     var body: some View {
         Group {
@@ -47,7 +55,9 @@ struct MacRootView: View {
                             library: library,
                             project: selectedProject,
                             offerAddPhotos: justCreatedProject == selectedProject.persistentModelID,
-                            onOfferedAddPhotos: { justCreatedProject = nil }
+                            onOfferedAddPhotos: { justCreatedProject = nil },
+                            claimsFocusOnOpen: !openedFromSidebarKeys,
+                            externalFocusRequest: contentFocusRequest
                         )
                         .id(selectedProject.persistentModelID)
                     } else {
@@ -64,7 +74,7 @@ struct MacRootView: View {
                     MacAllProjectsMapView(
                         projects: sortedProjects,
                         annotate: { library.withStoredMarks($0) },
-                        onOpenProject: { project in selectedProject = project }
+                        onOpenProject: { project in open(project) }
                     )
                 }
             } else {
@@ -79,6 +89,9 @@ struct MacRootView: View {
         }
         .onChange(of: projectSort) { _, _ in snapshotOpenDates() }
         .onChange(of: projects.count) { _, _ in snapshotOpenDates() }
+        .onChange(of: isPresentingModal) { _, shown in
+            if !shown, !openedFromSidebarKeys { contentFocusRequest &+= 1 }
+        }
         .focusedSceneValue(\.macProjectOverviewActions, overviewActions)
         .alert("New Project", isPresented: $showNewProjectAlert) {
             TextField("Project name", text: $newProjectName)
@@ -119,7 +132,7 @@ struct MacRootView: View {
     // MARK: Sidebar
 
     private func sidebar(library: Library) -> some View {
-        List(selection: $selectedProject) {
+        List(selection: sidebarSelection) {
             Section("Projects") {
                 ForEach(sortedProjects) { project in
                     VStack(alignment: .leading, spacing: 2) {
@@ -182,6 +195,31 @@ struct MacRootView: View {
             }
         }
         .navigationTitle("Selecta")
+    }
+
+    /// The sidebar's selection. Notes whether the change came from the
+    /// keyboard (the event is still current inside the setter), so a click
+    /// sends focus to the photos while ↑/↓ in a focused sidebar keep browsing.
+    private var sidebarSelection: Binding<ProjectRecord?> {
+        Binding(
+            get: { selectedProject },
+            set: { project in
+                openedFromSidebarKeys = NSApp.currentEvent?.type == .keyDown
+                selectedProject = project
+            }
+        )
+    }
+
+    /// Opens a project from anywhere but the sidebar; keys go to its photos.
+    private func open(_ project: ProjectRecord) {
+        openedFromSidebarKeys = false
+        selectedProject = project
+    }
+
+    /// True while one of the window's own alerts or sheets is up.
+    private var isPresentingModal: Bool {
+        showNewProjectAlert || renameTarget != nil || duplicateName != nil
+            || pendingDelete != nil || showAllProjectsMap
     }
 
     /// "0 photos", "1 photo", "12 photos".
@@ -286,7 +324,7 @@ struct MacRootView: View {
         // Straight on to choosing photos, like iOS (an empty project is never
         // an error, see Library.openProject).
         justCreatedProject = project.persistentModelID
-        selectedProject = project
+        open(project)
     }
 
     private func commitRename() {

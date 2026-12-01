@@ -133,7 +133,7 @@ enum ShortcutCatalog {
     /// The two halves of `gridListKeys`, for the hints on the switch.
     static let gridKey = ShortcutEntry("Grid", keys: "G")
     static let listKey = ShortcutEntry("List", keys: "L")
-    static let listMove = ShortcutEntry("Move in list", keys: "↑ / ↓")
+    static let listMove = ShortcutEntry("Move in list", keys: "↑ ↓ ← →")
     static let listExtend = ShortcutEntry("Extend selection", keys: "⇧ + ↑ / ↓")
     static let listSort = ShortcutEntry("Sort by column", keys: "Click header")
 

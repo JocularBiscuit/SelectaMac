@@ -6,7 +6,7 @@ import AppKit
 /// right behind a draggable divider.
 ///
 /// Selection is `library.selection`, exactly as in the grid, so the menu
-/// bar, batch bar and context menus work on the list unchanged. Keys: ↑/↓
+/// bar, batch bar and context menus work on the list unchanged. Keys: arrows
 /// move (⇧ extends), 0–5 / P / X / U / 6–9 mark the selected rows, Return
 /// or Space open the loupe, G goes back to the grid.
 struct MacListView: View {
@@ -14,6 +14,11 @@ struct MacListView: View {
     let actions: MacProjectActions
     /// False while the loupe covers the list (focus returns when it closes).
     var isActive: Bool = true
+    /// Take keyboard focus as soon as the list appears (false while the
+    /// sidebar is being driven with the keyboard).
+    var autofocus: Bool = true
+    /// Each new value moves keyboard focus into the list.
+    var focusRequest: Int = 0
     /// Opens the loupe on a photo, stepping through `order` (the list's
     /// current row order).
     var onOpenLoupe: (_ id: String, _ order: [String]) -> Void
@@ -74,14 +79,15 @@ struct MacListView: View {
                 actions: actions,
                 count: rows.count,
                 hint: localSort == nil && actions.canReorderByDrag
-                    ? "Drag rows to renumber · ↑/↓ move · 0–5 rate · P pick · X reject · Return to view · G grid"
-                    : "↑/↓ move · ⇧/⌘-click for more · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    ? "Drag rows to renumber · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    : "Arrows move · ⇧/⌘-click for more · 0–5 rate · P pick · X reject · Return to view · G grid"
             )
         }
         .animation(nil, value: library.selection)
         .onChange(of: library.sortKey) { _, _ in localSort = nil }
         .onChange(of: library.sortAscending) { _, _ in localSort = nil }
-        .onChange(of: isActive) { _, active in if active { isFocused = true } }
+        .onChange(of: isActive) { _, active in if active { MacContentFocus.claim($isFocused) } }
+        .onChange(of: focusRequest) { _, _ in MacContentFocus.claim($isFocused) }
     }
 
     // MARK: List pane
@@ -114,8 +120,13 @@ struct MacListView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
-        .onAppear { isFocused = true }
-        .onKeyPress(phases: .down) { press in handleKey(press) }
+        .onAppear { if autofocus { MacContentFocus.claim($isFocused) } }
+        // Arrows also take the held key's repeats, other keys only the
+        // first press.
+        .onKeyPress(phases: MacKeyNavigation.phases) { press in
+            guard MacKeyNavigation.accepts(press.key, phase: press.phase) else { return .ignored }
+            return handleKey(press)
+        }
     }
 
     // MARK: Divider
@@ -430,8 +441,9 @@ struct MacListView: View {
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         let rows = self.rows
         switch press.key {
-        case .upArrow, .downArrow:
-            move(by: press.key == .upArrow ? -1 : 1, shift: press.modifiers.contains(.shift), rows: rows)
+        case .upArrow, .downArrow, .leftArrow, .rightArrow:
+            // ←/→ step through the rows like ↑/↓, so the preview changes.
+            move(key: press.key, shift: press.modifiers.contains(.shift), rows: rows)
             return .handled
         case .return, .space:
             guard let id = previewItem(in: rows)?.id ?? keyboardID(in: rows) else { return .ignored }
@@ -473,13 +485,14 @@ struct MacListView: View {
         return rows.first?.id
     }
 
-    /// ↑/↓: with nothing selected the first press selects the keyboard row;
-    /// after that it moves one row (⇧ extends the range from the anchor).
-    private func move(by delta: Int, shift: Bool, rows: [CardItem]) {
-        guard !rows.isEmpty else { return }
+    /// ↑/↓ (and ←/→): with nothing selected the first press selects the
+    /// keyboard row; after that it moves one row (⇧ extends the range from
+    /// the anchor), stopping at the first and last row.
+    private func move(key: KeyEquivalent, shift: Bool, rows: [CardItem]) {
         let ids = rows.map(\.id)
         let current = keyboardID(in: rows).flatMap { ids.firstIndex(of: $0) } ?? 0
-        let next = library.selection.isEmpty ? current : max(0, min(ids.count - 1, current + delta))
+        guard let stepped = MacKeyNavigation.listIndex(from: current, key: key, count: ids.count) else { return }
+        let next = library.selection.isEmpty ? current : stepped
         let id = ids[next]
         focusedID = id
         if shift {

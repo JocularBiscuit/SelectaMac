@@ -145,9 +145,14 @@ struct MacLoupeView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
-        .onAppear { isFocused = true }
+        .onAppear { MacContentFocus.claim($isFocused) }
         .onDisappear { player?.pause(); player = nil }
-        .onKeyPress(phases: .down) { press in handleKey(press) }
+        // Holding ← / → keeps stepping through the photos; other keys act
+        // on the first press only.
+        .onKeyPress(phases: MacKeyNavigation.phases) { press in
+            guard MacKeyNavigation.accepts(press.key, phase: press.phase) else { return .ignored }
+            return handleKey(press)
+        }
         .task(id: currentID) { await loadCurrent() }
         .task(id: currentID) { await loadMetadata() }
         .task(id: image) { await recomputeHistogram() }

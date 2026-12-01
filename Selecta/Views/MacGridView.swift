@@ -9,6 +9,11 @@ import AppKit
 struct MacGridView: View {
     @Bindable var library: Library
     let actions: MacProjectActions
+    /// Take keyboard focus as soon as the grid appears (false while the
+    /// sidebar is being driven with the keyboard).
+    var autofocus: Bool = true
+    /// Each new value moves keyboard focus into the grid.
+    var focusRequest: Int = 0
     var onOpenLoupe: (String) -> Void
 
     @FocusState private var isFocused: Bool
@@ -65,12 +70,15 @@ struct MacGridView: View {
             .focusable()
             .focusEffectDisabled()
             .focused($isFocused)
-            .onAppear { isFocused = true }
+            .onAppear { if autofocus { MacContentFocus.claim($isFocused) } }
+            .onChange(of: focusRequest) { _, _ in MacContentFocus.claim($isFocused) }
             // One consolidated handler (rather than several stacked
             // `.onKeyPress` modifiers with less certain interaction) —
             // inspects key/characters/modifiers directly, so every case is
-            // handled predictably in one place.
-            .onKeyPress(phases: .down) { press in
+            // handled predictably in one place. Arrows also take the held
+            // key's repeats, everything else only the first press.
+            .onKeyPress(phases: MacKeyNavigation.phases) { press in
+                guard MacKeyNavigation.accepts(press.key, phase: press.phase) else { return .ignored }
                 switch press.key {
                 case .leftArrow, .rightArrow, .upArrow, .downArrow:
                     handleArrow(press.key, shift: press.modifiers.contains(.shift))
@@ -314,24 +322,13 @@ struct MacGridView: View {
     }
 
     private func handleArrow(_ key: KeyEquivalent, shift: Bool) {
-        guard !items.isEmpty else { return }
         // Column count from the grid's real width (same formula as the
-        // adaptive layout), so ↑/↓ move exactly one row.
-        let columns = metrics.columns
-        // Clamp a possibly-stale focusedIndex (e.g. left over from before a
-        // filter shrank the list) BEFORE computing the new position — every
-        // case below must produce a value inside 0..<items.count, since
-        // it's used to index `items` unconditionally further down.
-        let current = min(focusedIndex, items.count - 1)
-        var newIndex: Int
-        switch key {
-        case .leftArrow: newIndex = current - 1
-        case .rightArrow: newIndex = current + 1
-        case .upArrow: newIndex = current - columns
-        case .downArrow: newIndex = current + columns
-        default: return
-        }
-        newIndex = max(0, min(items.count - 1, newIndex))
+        // adaptive layout), so ↑/↓ move exactly one row. A stale
+        // focusedIndex (e.g. from before a filter shrank the list) is
+        // clamped inside, so the result always indexes `items`.
+        guard let newIndex = MacKeyNavigation.gridIndex(
+            from: focusedIndex, key: key, columns: metrics.columns, count: items.count
+        ) else { return }
         focusedIndex = newIndex
         guard !actions.isNumbering else { return }
         let id = items[newIndex].id

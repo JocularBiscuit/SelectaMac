@@ -19,20 +19,36 @@ struct MacProjectView: View {
     /// Called once the add-photos chooser was offered, so it isn't offered
     /// again the next time this project is selected.
     let onOfferedAddPhotos: () -> Void
+    /// False when the project was opened by moving through the sidebar with
+    /// the keyboard: the sidebar keeps focus so ↑/↓ go on working there.
+    /// Otherwise (a click, a new project) keys go to the photos at once.
+    let claimsFocusOnOpen: Bool
+    /// Each new value from the window (an alert or sheet of its own closed)
+    /// moves keyboard focus back into the photos.
+    let externalFocusRequest: Int
 
     @State private var actions: MacProjectActions
+    /// Whether the grid / list take focus when they appear.
+    @State private var contentAutofocus: Bool
+    /// Each new value moves keyboard focus into the grid / list.
+    @State private var focusRequest = 0
 
     init(
         library: Library,
         project: ProjectRecord,
         offerAddPhotos: Bool = false,
-        onOfferedAddPhotos: @escaping () -> Void = {}
+        onOfferedAddPhotos: @escaping () -> Void = {},
+        claimsFocusOnOpen: Bool = true,
+        externalFocusRequest: Int = 0
     ) {
         self.library = library
         self.project = project
         self.offerAddPhotos = offerAddPhotos
         self.onOfferedAddPhotos = onOfferedAddPhotos
+        self.claimsFocusOnOpen = claimsFocusOnOpen
+        self.externalFocusRequest = externalFocusRequest
         _actions = State(initialValue: MacProjectActions(library: library))
+        _contentAutofocus = State(initialValue: claimsFocusOnOpen)
     }
 
     @State private var showFolderImporter = false
@@ -110,12 +126,14 @@ struct MacProjectView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if layoutRaw == MacProjectLayout.list.rawValue {
-                    MacListView(library: library, actions: actions, isActive: loupeItemID == nil) { id, order in
+                    MacListView(library: library, actions: actions, isActive: loupeItemID == nil,
+                                autofocus: contentAutofocus, focusRequest: focusRequest) { id, order in
                         loupeOrder = order
                         loupeItemID = id
                     }
                 } else {
-                    MacGridView(library: library, actions: actions) { id in
+                    MacGridView(library: library, actions: actions,
+                                autofocus: contentAutofocus, focusRequest: focusRequest) { id in
                         loupeOrder = nil
                         loupeItemID = id
                     }
@@ -250,6 +268,21 @@ struct MacProjectView: View {
         .onChange(of: library.isSelectingFromGallery) { _, picking in
             if picking { actions.setNumbering(false) }
         }
+        // Keys go back to the photos whenever whatever had them goes away:
+        // the loupe, a sheet or alert, the gallery picker, the loading
+        // spinner, or the other layout (G / L).
+        .onChange(of: library.isLoading) { _, loading in
+            if !loading, contentAutofocus { requestContentFocus() }
+        }
+        .onChange(of: layoutRaw) { _, _ in requestContentFocus() }
+        .onChange(of: loupeItemID == nil) { _, closed in
+            // The list follows `isActive`; the grid needs asking.
+            if closed { requestContentFocus() }
+        }
+        .onChange(of: isPresentingModal) { _, shown in
+            if !shown { requestContentFocus() }
+        }
+        .onChange(of: externalFocusRequest) { _, _ in requestContentFocus() }
         .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { result in
             guard case .success(let url) = result else { return }
             library.beginAddingPhotos(to: project)
@@ -288,6 +321,8 @@ struct MacProjectView: View {
         }
         .task(id: project.persistentModelID) {
             library.openProject(project)
+            // After the click that opened the project is fully handled.
+            if claimsFocusOnOpen { requestContentFocus() }
             if offerAddPhotos {
                 onOfferedAddPhotos()
                 // The New Project prompt is still closing; an alert asked for
@@ -317,6 +352,25 @@ struct MacProjectView: View {
         } message: {
             Text(library.loadError ?? "")
         }
+    }
+
+    /// True while any sheet, alert, dialog or panel of this project is up
+    /// (or the gallery picker replaces the photos).
+    private var isPresentingModal: Bool {
+        actions.isShowingProjectMap || actions.isShowingPostingOrder || actions.isShowingPreview
+            || actions.isConfirmingRemove || actions.isShowingSetNumber || actions.isConfirmingClearAllNumbers
+            || showFolderImporter || showAlbumBrowser || showAddPhotosChooser || showExport
+            || showCreateAlbumAlert || albumResultMessage != nil || albumNameClash != nil
+            || shareCoordinator.errorMessage != nil || library.loadError != nil
+            || library.isSelectingFromGallery
+    }
+
+    /// Moves keyboard focus into the grid / list. Never while the loupe is
+    /// open: it holds focus itself, and the grid underneath must not take it.
+    private func requestContentFocus() {
+        contentAutofocus = true
+        guard loupeItemID == nil else { return }
+        focusRequest &+= 1
     }
 
     /// The loupe's photos: the list's order when it opened the loupe (still
