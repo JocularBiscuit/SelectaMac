@@ -41,7 +41,7 @@ struct SelectaCommands: Commands {
             Button("Delete Project…") { run(overview?.deleteSelectedProject) }
                 .disabled(overview?.deleteSelectedProject == nil)
             Divider()
-            Button("Add Photos from Folder or SD Card…") { run(files?.addFromFolder) }
+            Button("Add Photos from Files or Folder…") { run(files?.addFromFolder) }
                 .disabled(files?.addFromFolder == nil)
             Button("Add Photos from Photos Library…") { run(files?.addFromPhotos) }
                 .disabled(files?.addFromPhotos == nil)
