@@ -206,108 +206,26 @@ The full list is always one key away under **Help ▸ Keyboard Shortcuts (⇧⌘
 
 ## Feature map
 
-```mermaid
-mindmap
-  root((Selecta for Mac))
-    Projects
-      Rename, unique names
-      Sort sidebar
-      Delete with confirmation
-    Sources
-      Photos albums in place
-      Folder or SD card
-      RAW and Normal filters
-      RAW+JPEG pairing
-    Culling
-      Stars, flags, color labels
-      Undo
-      Drag to select
-      All, Picks, Not Picks, Rejects
-      Rating, flag, type filters
-    Views
-      Thumbnail grid
-      Bridge-style list with preview
-      Sortable columns
-    Loupe
-      Zoom fit and 100 percent
-      Filmstrip and histogram
-      Info overlay
-      Details with mini map
-      Video with sound
-    Posting order
-      Click to number
-      Drag to reorder
-      Arrange sheet
-      Story, Post, Profile preview
-      Share in order
-    Output
-      Byte-for-byte export
-      XMP sidecars
-      Share menu
-      New Photos album
-    Maps
-      Project map
-      All projects, color-coded
-    Keyboard
-      Hold Option for hints
-      Shortcut window
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/features-dark.svg">
+  <img src="docs/diagrams/features-light.svg" alt="Feature map" width="100%">
+</picture>
 
 ## How a project flows
 
-```mermaid
-flowchart LR
-    A["New project ⌘N"] --> B{"Add photos"}
-    B -->|"Photos library"| C["Browse an album<br/>RAW / Normal,<br/>photos / videos"]
-    B -->|"Folder or SD card"| D["Scan in place<br/>RAW+JPEG paired,<br/>XMP sidecars read"]
-    C --> E["Select and add"]
-    D --> E
-    E --> F["Grid or list"]
-    F --> G["Cull<br/>0–5, P / X / U, 6–9"]
-    G --> H["Picks / Not Picks /<br/>Rejects tabs"]
-    H --> I["Number in<br/>posting order"]
-    I --> P["Arrange and<br/>Preview"]
-    P --> J{"Hand off"}
-    J -->|"Export"| K["Originals + XMP<br/>to a folder"]
-    J -->|"Share"| L["Share menu,<br/>in order"]
-    J -->|"Album"| M["New Photos album"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/flow-dark.svg">
+  <img src="docs/diagrams/flow-light.svg" alt="How a project flows" width="100%">
+</picture>
 
 ## How it's built
 
 SwiftUI on macOS 14+, with SwiftData for state, PhotoKit for the library, ImageIO for previews and metadata, and MapKit for maps. No third-party dependencies.
 
-```mermaid
-flowchart TB
-    subgraph Views["SwiftUI views"]
-      R["MacRootView<br/>project sidebar"]
-      P["MacProjectView<br/>grid, list, tabs, filters"]
-      L["MacLoupeView<br/>loupe, filmstrip, details"]
-      O["Posting order<br/>arrange, preview"]
-      M["MacPhotoMapView<br/>maps"]
-    end
-    subgraph Model["Library (@Observable)"]
-      LIB["items, filters, selection,<br/>ratings, undo, posting order"]
-    end
-    subgraph Storage["On this Mac"]
-      SD[("SwiftData<br/>projects, ratings, sessions")]
-      XMP[("XMP sidecars<br/>next to folder originals")]
-    end
-    subgraph Sources["Read in place"]
-      PK["PhotoKit<br/>albums, RAW check, locations"]
-      FS["Files and SD cards<br/>bookmarks"]
-    end
-    R --> LIB
-    P --> LIB
-    L --> LIB
-    O --> LIB
-    M --> LIB
-    LIB <--> SD
-    LIB <--> XMP
-    LIB --> PK
-    LIB --> FS
-    MK["Apple MapKit tiles<br/>(only network use)"] -.-> M
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
+  <img src="docs/diagrams/architecture-light.svg" alt="App architecture" width="100%">
+</picture>
 
 ```
 Selecta/
@@ -352,12 +270,10 @@ xcodebuild -project SelectaMac.xcodeproj -scheme SelectaMac -configuration Relea
 cp -R build/Build/Products/Release/SelectaMac.app /Applications/
 ```
 
-```mermaid
-flowchart LR
-    A["project.yml"] -->|"xcodegen generate"| B["SelectaMac.xcodeproj"]
-    B -->|"xcodebuild"| C["SelectaMac.app"]
-    C -->|"copy"| D["/Applications"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/build-dark.svg">
+  <img src="docs/diagrams/build-light.svg" alt="Build and install steps" width="100%">
+</picture>
 
 ### Tests
 
