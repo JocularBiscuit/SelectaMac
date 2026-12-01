@@ -65,7 +65,7 @@ struct MacRootView: View {
                             projects.isEmpty ? "No Projects Yet" : "Select a Project",
                             systemImage: "photo.stack",
                             description: Text(projects.isEmpty
-                                ? "Create a project with + or ⌘N, then add photos to it."
+                                ? "Create a project with + or ⌘N, then add photos to it. Drop photos from Finder onto a project to add them."
                                 : "Choose a project on the left, or create a new one.")
                         )
                     }
@@ -143,6 +143,16 @@ struct MacRootView: View {
                             .foregroundStyle(.secondary)
                     }
                     .tag(project)
+                    // Drop photos from Finder straight onto a project.
+                    .dropDestination(for: URL.self) { urls, _ in
+                        let files = urls.filter(\.isFileURL)
+                        guard !files.isEmpty else { return false }
+                        Task {
+                            await library.addFiles(files, to: project)
+                            if selectedProject !== project { open(project) }
+                        }
+                        return true
+                    }
                     .contextMenu {
                         Button("Rename…") { rename(project) }
                         Divider()

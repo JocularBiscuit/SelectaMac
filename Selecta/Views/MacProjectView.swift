@@ -116,11 +116,11 @@ struct MacProjectView: View {
                     ContentUnavailableView {
                         Label("No Photos Yet", systemImage: "photo.badge.plus")
                     } description: {
-                        Text("Add photos from your Photos library, a folder or an SD card to start culling.")
+                        Text("Add photos from your Photos library, files, a folder or an SD card. You can also drop them here.")
                     } actions: {
                         HStack(spacing: 12) {
                             Button("Photos Library…") { addFromPhotos() }
-                            Button("Folder or SD Card…") { addFromFolder() }
+                            Button("Files or Folder…") { addFromFolder() }
                         }
                         .controlSize(.large)
                     }
@@ -160,6 +160,7 @@ struct MacProjectView: View {
                     .transition(.opacity)
             }
         }
+        .addsFiles(to: project, in: library)
         .navigationTitle(project.name)
         // Five fixed items, so nothing overflows at the minimum window width
         // and nothing moves: items only ever enable/disable, never appear.
@@ -182,7 +183,7 @@ struct MacProjectView: View {
             ToolbarItem {
                 Menu {
                     Button("From Photos Library…") { addFromPhotos() }
-                    Button("From Folder or SD Card…") { addFromFolder() }
+                    Button("From Files or Folder…") { addFromFolder() }
                 } label: {
                     Label("Add Photos", systemImage: "plus.rectangle.on.folder")
                 }
@@ -283,11 +284,6 @@ struct MacProjectView: View {
             if !shown { requestContentFocus() }
         }
         .onChange(of: externalFocusRequest) { _, _ in requestContentFocus() }
-        .fileImporter(isPresented: $showFolderImporter, allowedContentTypes: [.folder]) { result in
-            guard case .success(let url) = result else { return }
-            library.beginAddingPhotos(to: project)
-            library.openCard(pickedURL: url)
-        }
         .sheet(isPresented: $showAlbumBrowser) {
             MacAlbumBrowserView { albumID in
                 openAlbum(albumID)
@@ -336,7 +332,7 @@ struct MacProjectView: View {
         ) {
             // Wait for the dialog to close before the next panel opens.
             Button("Photos Library…") { presentAfterDismiss(addFromPhotos) }
-            Button("Folder or SD Card…") { presentAfterDismiss(addFromFolder) }
+            Button("Files or Folder…") { presentAfterDismiss(addFromFolder) }
             Button("Not Now", role: .cancel) { }
         } message: {
             Text("Choose where the photos come from. Nothing is copied.")
@@ -414,8 +410,22 @@ struct MacProjectView: View {
     // MARK: Adding photos (toolbar, empty state, chooser and File menu)
 
     /// Pick a folder or SD card; `beginAddingPhotos` runs once one is chosen.
+    /// A single folder opens for browsing and selecting (as before); files,
+    /// several items or a mix are added to the project right away.
     private func addFromFolder() {
+        guard !showFolderImporter else { return }
         showFolderImporter = true
+        Task {
+            let urls = await MacAddFiles.chooseFilesOrFolders()
+            showFolderImporter = false
+            guard let urls, !urls.isEmpty else { return }
+            if urls.count == 1, let folder = urls.first, MacAddFiles.isFolder(folder) {
+                library.beginAddingPhotos(to: project)
+                library.openCard(pickedURL: folder)
+            } else {
+                await library.addFiles(urls, to: project)
+            }
+        }
     }
 
     /// Browse the Photos library to select photos for this project.

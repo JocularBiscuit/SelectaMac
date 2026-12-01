@@ -118,6 +118,9 @@ final class Library {
     /// different source before it finishes, its result is discarded instead
     /// of stomping whatever loaded after it.
     private var openRequestToken = UUID()
+    /// Result line of the last "add files" run, shown once the project has
+    /// reloaded (opening a project resets `infoNote`).
+    private var pendingAddNote: String?
     private let context: ModelContext
 
     /// Settings store. Injected so tests use a throwaway suite: the test
@@ -780,8 +783,12 @@ final class Library {
                         unresolvedCount += ids.count
                         continue
                     }
+                    // Parent folders of individually added files are read
+                    // flat and only for the wanted names.
+                    let flat = originKey.hasPrefix(Self.fileSessionPrefix)
                     let scanned = await Task.detached(priority: .userInitiated) {
-                        Self.scanFolder(root: url, cardKey: originKey)
+                        Self.scanFolder(root: url, cardKey: originKey, recursive: !flat,
+                                        only: flat ? wantedBaseNames : nil)
                     }.value
                     let matched = scanned.filter { wantedBaseNames.contains($0.baseName.lowercased()) }
                     resolved += matched
@@ -793,6 +800,7 @@ final class Library {
             isLoading = false
 
             guard !resolved.isEmpty else {
+                pendingAddNote = nil
                 loadError = unresolvedCount > 0
                     ? "None of this project's photos could be reached right now. Their source (Photos library or a card) may be unavailable."
                     : "This project is empty. Add photos from your Photos library or a card/folder."
@@ -812,9 +820,12 @@ final class Library {
             // A successful open must not raise the "Couldn't open" alert; an
             // unresolved-member count is informational, so it goes through
             // infoNote instead.
-            infoNote = unresolvedCount > 0
+            let unreachable = unresolvedCount > 0
                 ? "\(unresolvedCount) photo\(unresolvedCount == 1 ? "" : "s") in this project couldn't be reached right now."
                 : nil
+            let note = [pendingAddNote, unreachable].compactMap { $0 }.joined(separator: " ")
+            infoNote = note.isEmpty ? nil : note
+            pendingAddNote = nil
             undoStack.removeAll()
             selection.removeAll()
             selectionMode = false
@@ -902,16 +913,16 @@ final class Library {
     }
 
     func lastSession() -> CardSession? {
-        var descriptor = FetchDescriptor<CardSession>(sortBy: [SortDescriptor(\.lastOpened, order: .reverse)])
-        descriptor.fetchLimit = 1
-        return (try? context.fetch(descriptor))?.first
+        // Flat sessions of individually added files are no "card" to reopen.
+        let descriptor = FetchDescriptor<CardSession>(sortBy: [SortDescriptor(\.lastOpened, order: .reverse)])
+        return (try? context.fetch(descriptor))?.first { !$0.cardKey.hasPrefix(Self.fileSessionPrefix) }
     }
 
     private func findOrCreateSession(for url: URL, bookmark: Data) -> CardSession {
         let all = (try? context.fetch(FetchDescriptor<CardSession>())) ?? []
         // Match an existing session by resolving its bookmark to the same path,
         // so the same physical card keeps the same cardKey (and its ratings).
-        for session in all {
+        for session in all where !session.cardKey.hasPrefix(Self.fileSessionPrefix) {
             var stale = false
             if let resolved = try? URL(resolvingBookmarkData: session.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
                resolved.standardizedFileURL.path == url.standardizedFileURL.path {
@@ -991,6 +1002,140 @@ final class Library {
             return
         }
         Task { await scan() }
+    }
+
+    // MARK: Adding single files (drop, picker, paste)
+
+    /// Sessions created for individually added files carry this cardKey
+    /// prefix: they bookmark the files' parent folder, but only the chosen
+    /// base names are members and the folder is read flat, never recursively.
+    nonisolated static let fileSessionPrefix = "files-"
+
+    /// What `addFiles` did, for the note under the grid and for tests.
+    struct AddFilesResult: Equatable {
+        var added = 0
+        var duplicates = 0
+        var unsupported = 0
+        var unreachable = 0
+
+        var note: String {
+            var parts = [added == 0 ? "No photos added" : "Added \(added) photo\(added == 1 ? "" : "s")"]
+            if duplicates > 0 { parts.append("\(duplicates) already in project") }
+            if unsupported > 0 { parts.append("\(unsupported) skipped (unsupported)") }
+            if unreachable > 0 { parts.append("\(unreachable) skipped (no access)") }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    /// Dropped / picked / pasted URLs sorted into folders and supported files
+    /// (grouped by parent folder, as lowercased base names, so RAW+JPEG pairs
+    /// of the same folder collapse into one photo).
+    struct AddFilesPlan {
+        var folders: [URL] = []
+        var namesByParent: [String: (parent: URL, names: Set<String>)] = [:]
+        var unsupported = 0
+    }
+
+    /// Pure and file-system only: safe to run off the main actor.
+    nonisolated static func planAddFiles(_ urls: [URL]) -> AddFilesPlan {
+        var plan = AddFilesPlan()
+        var seen = Set<String>()
+        for raw in urls where raw.isFileURL {
+            let url = raw.standardizedFileURL
+            guard seen.insert(url.path).inserted else { continue }
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            if values?.isDirectory == true, values?.isPackage != true {
+                plan.folders.append(url)
+                continue
+            }
+            let ext = url.pathExtension.lowercased()
+            if ext == "xmp" { continue }   // a sidecar travels with its photo
+            guard FileTypes.raw.contains(ext) || FileTypes.image.contains(ext) || FileTypes.video.contains(ext),
+                  !url.lastPathComponent.hasPrefix(".") else {
+                plan.unsupported += 1
+                continue
+            }
+            let parent = url.deletingLastPathComponent()
+            var entry = plan.namesByParent[parent.path] ?? (parent, [])
+            entry.names.insert(url.deletingPathExtension().lastPathComponent.lowercased())
+            plan.namesByParent[parent.path] = entry
+        }
+        return plan
+    }
+
+    /// Add individual files and/or whole folders to `project`. Only the
+    /// chosen files become members (ids "<parent session key>|<base name>"),
+    /// each parent folder is bookmarked once, duplicates and unsupported
+    /// files are skipped. Planning and folder scanning run off the main
+    /// actor. If `project` is the open one it reloads to show the new photos;
+    /// the result line then appears as its info note.
+    @discardableResult
+    func addFiles(_ urls: [URL], to project: ProjectRecord) async -> AddFilesResult {
+        let plan = await Task.detached(priority: .userInitiated) { Self.planAddFiles(urls) }.value
+        var result = AddFilesResult(unsupported: plan.unsupported)
+        var newIDs: [String] = []
+
+        // Individually chosen files: one flat session per parent folder.
+        var fileSessions: [(key: String, names: Set<String>)] = []
+        for entry in plan.namesByParent.values {
+            guard let key = findOrCreateFileSession(for: entry.parent) else {
+                result.unreachable += entry.names.count
+                continue
+            }
+            fileSessions.append((key, entry.names))
+        }
+        for (key, names) in fileSessions { newIDs += names.map { "\(key)|\($0)" } }
+
+        // Whole folders: same session as "open this folder", every photo in it.
+        for folder in plan.folders {
+            let accessing = folder.startAccessingSecurityScopedResource()
+            guard let bookmark = try? folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) else {
+                if accessing { folder.stopAccessingSecurityScopedResource() }
+                result.unreachable += 1
+                continue
+            }
+            let session = findOrCreateSession(for: folder, bookmark: bookmark)
+            session.bookmarkData = bookmark
+            let key = session.cardKey
+            let scanned = await Task.detached(priority: .userInitiated) {
+                Self.scanFolder(root: folder, cardKey: key)
+            }.value
+            newIDs += scanned.map(\.id)
+        }
+
+        let existing = Set(project.itemIDs)
+        var fresh: [String] = []
+        var seen = existing
+        for id in newIDs {
+            if seen.insert(id).inserted { fresh.append(id) } else { result.duplicates += 1 }
+        }
+        result.added = fresh.count
+        try? context.save()
+        guard !fresh.isEmpty else {
+            if openedProject === project { infoNote = result.note }
+            return result
+        }
+        add(ids: Set(fresh), to: project)
+        pendingAddNote = result.note
+        if openedProject === project { openProject(project) }
+        return result
+    }
+
+    /// The flat session for files in `parent` (created with a bookmark of the
+    /// folder on first use), or nil if the folder can't be bookmarked.
+    private func findOrCreateFileSession(for parent: URL) -> String? {
+        let all = (try? context.fetch(FetchDescriptor<CardSession>())) ?? []
+        for session in all where session.cardKey.hasPrefix(Self.fileSessionPrefix) {
+            var stale = false
+            if let resolved = try? URL(resolvingBookmarkData: session.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
+               resolved.standardizedFileURL.path == parent.standardizedFileURL.path {
+                return session.cardKey
+            }
+        }
+        guard let bookmark = try? parent.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) else { return nil }
+        let session = CardSession(cardKey: Self.fileSessionPrefix + UUID().uuidString, bookmarkData: bookmark, displayName: parent.lastPathComponent)
+        context.insert(session)
+        return session.cardKey
     }
 
     // MARK: Scanning & pairing
@@ -1232,10 +1377,16 @@ final class Library {
     /// Runs off the main actor. Enumerates recursively, groups by
     /// case-insensitive base name, pairs RAW+JPEG, and reads XMP sidecars.
     /// Internal (not private) so unit tests can exercise pairing directly.
-    nonisolated static func scanFolder(root: URL, cardKey: String) -> [CardItem] {
+    /// `recursive: false` reads only the folder's own files (used for the
+    /// parent folders of individually added files, which may be huge).
+    /// `only` limits the result to those lowercased base names and skips
+    /// reading anything else.
+    nonisolated static func scanFolder(root: URL, cardKey: String, recursive: Bool = true, only: Set<String>? = nil) -> [CardItem] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey]
-        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles]
+        if !recursive { options.insert(.skipsSubdirectoryDescendants) }
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: options) else {
             return []
         }
 
@@ -1253,11 +1404,21 @@ final class Library {
         var sidecars: [String: URL] = [:]
 
         for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)),
-                  values.isRegularFile == true else { continue }
             let ext = url.pathExtension.lowercased()
             let base = url.deletingPathExtension().lastPathComponent
             let baseLower = base.lowercased()
+            if let only {
+                var owner = baseLower
+                if ext == "xmp" {
+                    let inner = (base as NSString).pathExtension.lowercased()
+                    if FileTypes.raw.contains(inner) || FileTypes.image.contains(inner) {
+                        owner = (base as NSString).deletingPathExtension.lowercased()
+                    }
+                }
+                if !only.contains(owner) { continue }
+            }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true else { continue }
 
             if ext == "xmp" {
                 // Both DSC01234.xmp and DSC01234.ARW.xmp map to their base name.
