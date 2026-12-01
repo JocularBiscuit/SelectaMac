@@ -146,6 +146,7 @@ private struct ExportSettingsPane: View {
     @AppStorage(SettingsKeys.sidecarIncludesExtension) private var sidecarIncludesExtension = false
     @AppStorage(SettingsKeys.exportAlbumName) private var exportAlbumName = "Selecta Picks"
     @AppStorage(SettingsKeys.exportDestBookmark) private var exportDestBookmark = Data()
+    @AppStorage(PairCopyChoice.defaultsKey) private var pairCopy = PairCopyChoice.default.rawValue
 
     @State private var rememberedFolderName: String?
 
@@ -175,6 +176,17 @@ private struct ExportSettingsPane: View {
                 SettingsFootnote("Sidecars carry star ratings and colour labels into Lightroom Classic and Bridge. Pick and reject flags are not part of standard XMP and stay inside Selecta.")
             }
 
+            Section {
+                Picker("When copying a RAW+JPEG pair", selection: $pairCopy) {
+                    ForEach(PairCopyChoice.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                .pickerStyle(.radioGroup)
+            } header: {
+                Text("Copy and drag out")
+            } footer: {
+                SettingsFootnote("⌘C and ⌥-drag hand out the original files, never changed. A single RAW, JPEG, HEIC or video is always copied as it is.")
+            }
+
             Section("Destination") {
                 TextField("Photos album", text: $exportAlbumName, prompt: Text("Selecta Picks"))
                 LabeledContent("Export folder") {
@@ -193,7 +205,7 @@ private struct ExportSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 470)
+        .frame(width: 480, height: 600)
         .task { resolveRememberedFolder() }
     }
 

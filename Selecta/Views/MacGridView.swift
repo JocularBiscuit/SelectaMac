@@ -70,6 +70,8 @@ struct MacGridView: View {
             .focusable()
             .focusEffectDisabled()
             .focused($isFocused)
+            .copiesOriginals { copyItems }
+            .copyOutBadge()
             .onAppear { if autofocus { MacContentFocus.claim($isFocused) } }
             .onChange(of: focusRequest) { _, _ in MacContentFocus.claim($isFocused) }
             // One consolidated handler (rather than several stacked
@@ -129,8 +131,8 @@ struct MacGridView: View {
                 actions: actions,
                 count: items.count,
                 hint: actions.canReorderByDrag
-                    ? "Drag photos to renumber · 0–5 rate · P pick · X reject · Return to view · ⌘Z undo"
-                    : "Click to select · drag across for more · 0–5 rate · P pick · X reject · Return to view · ⌘Z undo"
+                    ? "Drag photos to renumber · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
+                    : "Click to select · drag across for more · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
             )
         }
         .animation(nil, value: actions.isNumbering)
@@ -202,6 +204,20 @@ struct MacGridView: View {
                     }
                     beginPress(at: start)
                 }
+                if case .draggingOut(var out)? = pointerPress {
+                    if !out.started, !MacGridClick.isClick(translation: value.translation) {
+                        out.started = true
+                        pointerPress = .draggingOut(out)
+                        // ⌥-drag: hand the originals of the selection to the
+                        // system drag (Finder, Mail, …). The session ends the
+                        // press itself, as it swallows the mouse-up.
+                        let picked = items.filter { library.selection.contains($0.id) }
+                        if !CopyOutDragSource.begin(items: picked, onEnd: { pointerPress = nil }) {
+                            pointerPress = .ignored
+                        }
+                    }
+                    return
+                }
                 if case .reordering(var drag)? = pointerPress {
                     if !drag.isDragging, !MacGridClick.isClick(translation: value.translation) {
                         drag.isDragging = true
@@ -223,6 +239,11 @@ struct MacGridView: View {
             }
             .onEnded { value in
                 defer { pointerPress = nil }
+                if case .draggingOut(let out)? = pointerPress {
+                    // ⌥-click without a drag: like a plain click.
+                    if !out.started, library.selection != [out.pressedID] { library.selection = [out.pressedID] }
+                    return
+                }
                 if case .reordering(let drag)? = pointerPress {
                     if drag.isDragging, let insertion = drag.insertion {
                         actions.reorder(moving: drag.moving, toGap: insertion.index, displayed: items.map(\.id))
@@ -262,6 +283,14 @@ struct MacGridView: View {
         }
         let modifiers = NSEvent.modifierFlags
         let id = items[index].id
+        // ⌥ + drag copies the originals out (wins over drag-select and
+        // reorder). Pressing a photo outside the selection selects it first.
+        if modifiers.contains(.option), !modifiers.contains(.shift), !modifiers.contains(.command) {
+            if !library.selection.contains(id) { library.selection = [id] }
+            anchorID = id
+            pointerPress = .draggingOut(MacDragOut(pressedID: id))
+            return
+        }
         // Sorted by Number: a plain press may start a drag that re-numbers.
         // Pressing a photo that is already selected keeps the selection, so
         // the whole selection can be dragged.
@@ -313,6 +342,14 @@ struct MacGridView: View {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { thumbSize = next }
+    }
+
+    /// What ⌘C copies: the selection in display order, else the focused photo.
+    private var copyItems: [CardItem] {
+        if library.selection.isEmpty {
+            return currentSelectionAnchorID().flatMap { library.item(id: $0) }.map { [$0] } ?? []
+        }
+        return items.filter { library.selection.contains($0.id) }
     }
 
     private func currentSelectionAnchorID() -> String? {
@@ -473,8 +510,17 @@ enum MacGridPointerPress {
     case numbering(start: Int)
     /// Sorted by Number: dragging moves the photos to a new posting place.
     case reordering(MacReorderDrag)
+    /// ⌥ held: dragging copies the selected originals out of the app.
+    case draggingOut(MacDragOut)
     /// Pressed outside any photo.
     case ignored
+}
+
+/// An ⌥-press in the grid or list: a drag past the click slop starts the
+/// system drag session, a release before that is a plain click.
+struct MacDragOut: Equatable {
+    let pressedID: String
+    var started = false
 }
 
 /// A drag that re-numbers photos (grid or list, sorted by Number).

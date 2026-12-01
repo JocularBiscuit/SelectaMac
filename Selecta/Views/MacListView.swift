@@ -38,6 +38,8 @@ struct MacListView: View {
     @State private var pressedID: String?
     /// Sorted by Number: rows being dragged to a new posting place.
     @State private var reorderDrag: MacReorderDrag?
+    /// ⌥-press on a row: dragging copies the selected originals out.
+    @State private var dragOut: MacDragOut?
     @State private var meta = MacListMetaCache()
 
     static let rowHeight: CGFloat = 44
@@ -79,8 +81,8 @@ struct MacListView: View {
                 actions: actions,
                 count: rows.count,
                 hint: localSort == nil && actions.canReorderByDrag
-                    ? "Drag rows to renumber · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
-                    : "Arrows move · ⇧/⌘-click for more · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    ? "Drag rows to renumber · ⌥-drag to copy out · ⌘C copy · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    : "⌥-drag to copy out · ⌘C copy · Arrows move · ⇧/⌘-click for more · 0–5 rate · P pick · X reject · Return to view · G grid"
             )
         }
         .animation(nil, value: library.selection)
@@ -120,6 +122,8 @@ struct MacListView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
+        .copiesOriginals { copyItems(in: rows) }
+        .copyOutBadge()
         .onAppear { if autofocus { MacContentFocus.claim($isFocused) } }
         // Arrows also take the held key's repeats, other keys only the
         // first press.
@@ -127,6 +131,14 @@ struct MacListView: View {
             guard MacKeyNavigation.accepts(press.key, phase: press.phase) else { return .ignored }
             return handleKey(press)
         }
+    }
+
+    /// What ⌘C copies: the selected rows in list order, else the keyboard row.
+    private func copyItems(in rows: [CardItem]) -> [CardItem] {
+        if library.selection.isEmpty {
+            return rows.first { $0.id == focusedID }.map { [$0] } ?? []
+        }
+        return rows.filter { library.selection.contains($0.id) }
     }
 
     // MARK: Divider
@@ -361,6 +373,17 @@ struct MacListView: View {
                     pressedID = id
                     beginPress(id, rows: rows)
                 }
+                if var out = dragOut {
+                    if !out.started, !MacGridClick.isClick(translation: value.translation) {
+                        out.started = true
+                        dragOut = out
+                        let picked = rows.filter { library.selection.contains($0.id) }
+                        if !CopyOutDragSource.begin(items: picked, onEnd: { pressedID = nil; dragOut = nil }) {
+                            dragOut = nil
+                        }
+                    }
+                    return
+                }
                 guard var drag = reorderDrag, let index = rows.firstIndex(where: { $0.id == id }) else { return }
                 if !drag.isDragging, !MacGridClick.isClick(translation: value.translation) { drag.isDragging = true }
                 if drag.isDragging {
@@ -376,6 +399,11 @@ struct MacListView: View {
                 defer {
                     pressedID = nil
                     reorderDrag = nil
+                    dragOut = nil
+                }
+                if let out = dragOut {
+                    if !out.started, library.selection != [out.pressedID] { library.selection = [out.pressedID] }
+                    return
                 }
                 guard let drag = reorderDrag else { return }
                 if drag.isDragging, let insertion = drag.insertion {
@@ -403,6 +431,14 @@ struct MacListView: View {
         let ids = rows.map(\.id)
         guard let index = ids.firstIndex(of: id) else { return }
         let modifiers = NSEvent.modifierFlags
+        // ⌥ + drag copies the originals out (wins over reorder).
+        if modifiers.contains(.option), !modifiers.contains(.shift), !modifiers.contains(.command) {
+            if !library.selection.contains(id) { library.selection = [id] }
+            focusedID = id
+            anchorID = id
+            dragOut = MacDragOut(pressedID: id)
+            return
+        }
         // Sorted by Number (the Library's sort, not a column of the list's
         // own): a plain press may start a drag that re-numbers. Pressing a
         // selected row keeps the selection, so all of it can be dragged.

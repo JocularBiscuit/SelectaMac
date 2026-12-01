@@ -121,6 +121,12 @@ enum ShortcutCatalog {
     /// ⇧⌘= on US, and the keypad + / - everywhere.
     static let largerThumbnails = ShortcutEntry("Larger Thumbnails", "+")
     static let smallerThumbnails = ShortcutEntry("Smaller Thumbnails", "-")
+    /// ⌘C is the system Edit ▸ Copy (`onCopyCommand`), so it is shown here,
+    /// never bound by a menu item of ours.
+    static let copyOriginals = ShortcutEntry("Copy original files", keys: "⌘C")
+    /// ⌥ at mouse-down on a photo, then drag: grid and list. Wins over
+    /// drag-select and drag-to-renumber for that press.
+    static let dragOut = ShortcutEntry("Drag originals out (Finder, Mail …)", keys: "⌥ + drag")
     static let pinchThumbnails = ShortcutEntry("Thumbnail size", keys: "Pinch")
 
     // MARK: Grid / List
@@ -240,12 +246,12 @@ enum ShortcutCatalog {
         case .grid:
             return [moveFocus, extendSelection, openLoupe, selectAll, deselectAll, clearSelection,
                     undo, removeFromProject, showAll, showPicks, showNotPicks, showRejects,
-                    largerThumbnails, smallerThumbnails, pinchThumbnails]
+                    largerThumbnails, smallerThumbnails, pinchThumbnails, copyOriginals, dragOut]
         case .list:
-            return [asGrid, asList, gridListKeys, listMove, listExtend, openLoupe, listSort]
+            return [asGrid, asList, gridListKeys, listMove, listExtend, openLoupe, listSort, copyOriginals, dragOut]
         case .photo:
             return [rate, pick, reject, unflag, colorLabel, nextPhoto, previousPhoto,
-                    info, details, zoom, filmstrip, histogram, loupeRemove, closeLoupe]
+                    info, details, zoom, filmstrip, histogram, loupeRemove, closeLoupe, copyOriginals]
         case .numbering:
             return [numbering, setNumber, postingOrder, undoLastNumber, stopNumbering]
         case .preview:

@@ -145,6 +145,8 @@ struct MacLoupeView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
+        .copiesOriginals { currentItem.map { [$0] } ?? [] }
+        .copyOutBadge()
         .onAppear { MacContentFocus.claim($isFocused) }
         .onDisappear { player?.pause(); player = nil }
         // Holding ← / → keeps stepping through the photos; other keys act

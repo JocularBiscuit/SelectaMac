@@ -9,6 +9,7 @@ struct SelectaMacApp: App {
 
     init() {
         SettingsRepair.run()
+        CopyOutTemp.cleanup()
         do {
             container = try ModelContainer(for: AssetRecord.self, CardSession.self, ProjectRecord.self)
         } catch {
