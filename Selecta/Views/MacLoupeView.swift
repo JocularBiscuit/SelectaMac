@@ -230,7 +230,10 @@ struct MacLoupeView: View {
         GeometryReader { geo in
             Group {
                 if isVideo, let player {
-                    VideoPlayer(player: player)
+                    // AppKit's AVPlayerView, not SwiftUI's VideoPlayer: the
+                    // latter aborts during type setup on macOS 26 (crash in
+                    // _AVKit_SwiftUI metadata init when a video opens).
+                    MacPlayerView(player: player)
                 } else if let image {
                     Image(nsImage: image)
                         .resizable()
@@ -1092,5 +1095,22 @@ private func labelTint(_ label: ColorLabel) -> Color {
     case .green: return .green
     case .blue: return .blue
     case .purple: return .purple
+    }
+}
+
+/// Native macOS video player (inline controls), wrapped for SwiftUI.
+struct MacPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = true
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
     }
 }
