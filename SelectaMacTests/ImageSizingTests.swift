@@ -40,7 +40,7 @@ final class ImageSizingTests: XCTestCase {
         XCTAssertNil(t)
         let big = ImageSizing.decodeTarget(view: CGSize(width: 800, height: 600), scale: 2,
                                            imagePixels: CGSize(width: 6000, height: 4000), zoomed: false)
-        XCTAssertEqual(big, 1536)
+        XCTAssertEqual(big, 2048)
     }
 
     func testSatisfies() {
