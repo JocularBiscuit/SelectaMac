@@ -33,6 +33,9 @@ struct MacLoupeView: View {
     @AppStorage(SettingsKeys.loupeBlackBackground) private var blackBackground = true
 
     @State private var image: PlatformImage?
+    @State private var sharpState: SharpLoadState = .idle
+    /// Long-side pixels of the image currently shown (nil = unknown/full).
+    @State private var shownFull = false
     @State private var zoom: CGFloat = 1
     @State private var lastZoom: CGFloat = 1
     @State private var offset: CGSize = .zero
@@ -148,7 +151,10 @@ struct MacLoupeView: View {
         .copiesOriginals { currentItem.map { [$0] } ?? [] }
         .copyOutBadge()
         .onAppear { MacContentFocus.claim($isFocused) }
-        .onDisappear { player?.pause(); player = nil }
+        .onDisappear {
+            player?.pause(); player = nil
+            ThumbnailStore.shared.prefetchSharp(items: [], maxPixel: nil)
+        }
         // Holding ← / → keeps stepping through the photos; other keys act
         // on the first press only.
         .onKeyPress(phases: MacKeyNavigation.phases) { press in
@@ -157,6 +163,7 @@ struct MacLoupeView: View {
         }
         .task(id: currentID) { await loadCurrent() }
         .task(id: currentID) { await loadMetadata() }
+        .task(id: zoom > 1.001) { await upgradeToFull() }
         .task(id: image) { await recomputeHistogram() }
         .onChange(of: infoOverlayVisible) { _, visible in
             if visible { Task { await loadMetadata() } }
@@ -252,6 +259,7 @@ struct MacLoupeView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .overlay { MacSharpLoadBadge(state: sharpState) }
             .onAppear { canvasSize = geo.size }
             .onChange(of: geo.size) { _, size in canvasSize = size }
         }
@@ -941,21 +949,70 @@ struct MacLoupeView: View {
 
     // MARK: Loading
 
+    /// Decode target for the photo on screen, in device pixels (nil = original).
+    private func decodeTarget(for id: String, zoomed: Bool) -> Int? {
+        ImageSizing.decodeTarget(
+            view: canvasSize == .zero ? ImageSizing.fallbackViewSize : canvasSize,
+            scale: ImageSizing.currentScale,
+            imagePixels: metaCache[id]?.pixelSize,
+            zoomed: zoomed
+        )
+    }
+
     private func loadCurrent() async {
         zoomToFit()
         player?.pause()
         player = nil
+        sharpState = .idle
+        shownFull = false
         guard let item = currentItem else { image = nil; return }
-        image = ThumbnailStore.shared.cachedPreview(for: item)
+        let id = item.id
         if item.kind == .video {
+            image = ThumbnailStore.shared.cachedPreview(for: item)
             await loadVideo(item)
             return
         }
-        let id = item.id
-        if let full = await ThumbnailStore.shared.loupeImage(for: item), currentID == id, !Task.isCancelled {
-            image = full
+        let target = decodeTarget(for: id, zoomed: false)
+        if let hit = ThumbnailStore.shared.cachedSharp(for: item, maxPixel: target) {
+            image = hit
+            prefetchNeighbors(target: target)
+            return
         }
-        prefetchNeighbors()
+        // Fast preview first (stretched, so show progress), then the sharp pass.
+        image = ThumbnailStore.shared.cachedPreview(for: item)
+        sharpState = .loading(progress: nil)
+        if image == nil {
+            let quick = await ThumbnailStore.shared.thumbnail(for: item, maxPixel: 640)
+            guard currentID == id, !Task.isCancelled else { return }
+            image = quick
+        }
+        let result = await ThumbnailStore.shared.sharpImage(for: item, maxPixel: target) { p in
+            Task { @MainActor in
+                if currentID == id, case .loading = sharpState { sharpState = .loading(progress: p) }
+            }
+        }
+        guard currentID == id, !Task.isCancelled else { return }
+        if let sharp = result.image { image = sharp }
+        sharpState = result.isFinal ? .idle : (item.assetLocalID != nil ? .unavailable : .idle)
+        prefetchNeighbors(target: target)
+    }
+
+    /// Zooming past fit needs every pixel: load the original on demand.
+    private func upgradeToFull() async {
+        guard zoom > 1.001, !shownFull, let item = currentItem, item.kind != .video else { return }
+        let id = item.id
+        if let hit = ThumbnailStore.shared.cachedSharp(for: item, maxPixel: nil) {
+            image = hit; shownFull = true; return
+        }
+        sharpState = .loading(progress: nil)
+        let result = await ThumbnailStore.shared.sharpImage(for: item, maxPixel: nil) { p in
+            Task { @MainActor in
+                if currentID == id, case .loading = sharpState { sharpState = .loading(progress: p) }
+            }
+        }
+        guard currentID == id, !Task.isCancelled else { return }
+        if let full = result.image, result.isFinal { image = full; shownFull = true }
+        sharpState = result.isFinal ? .idle : .unavailable
     }
 
     /// macOS has no audio session to configure (that iOS fix is for the
@@ -976,15 +1033,13 @@ struct MacLoupeView: View {
         newPlayer.play()
     }
 
-    private func prefetchNeighbors() {
+    private func prefetchNeighbors(target: Int?) {
+        var neighbors: [CardItem] = []
         for delta in [1, -1, 2] {
             let n = index + delta
-            guard itemIDs.indices.contains(n), let neighbor = library.item(id: itemIDs[n]),
-                  neighbor.kind != .video else { continue }
-            Task.detached(priority: .background) {
-                _ = await ThumbnailStore.shared.loupeImage(for: neighbor)
-            }
+            if itemIDs.indices.contains(n), let item = library.item(id: itemIDs[n]) { neighbors.append(item) }
         }
+        ThumbnailStore.shared.prefetchSharp(items: neighbors, maxPixel: target)
     }
 
     /// Only while the histogram is visible, and never for videos.

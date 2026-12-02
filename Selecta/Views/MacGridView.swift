@@ -435,8 +435,10 @@ struct MacGridMetrics {
 
     /// Thumbnail decode size in device pixels (Retina), snapped to the
     /// store's buckets so resizing reuses cached thumbnails.
+    static var backingScale: CGFloat { NSScreen.main?.backingScaleFactor ?? 2 }
+
     var thumbnailPixels: CGFloat {
-        let wanted = (width > 0 ? cellSize : minimum) * 2
+        let wanted = (width > 0 ? cellSize : minimum) * Self.backingScale
         return wanted <= 400 ? 400 : 640
     }
 

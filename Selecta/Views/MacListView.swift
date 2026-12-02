@@ -715,6 +715,8 @@ struct MacListPreview: View {
 
     @State private var image: PlatformImage?
     @State private var shownID: String?
+    @State private var sharpState: SharpLoadState = .idle
+    @State private var paneSize: CGSize = .zero
 
     var body: some View {
         VStack(spacing: 10) {
@@ -740,6 +742,8 @@ struct MacListPreview: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay { MacSharpLoadBadge(state: sharpState) }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { paneSize = $0 }
             Text(verbatim: item.map { MacListFormat.fileName(for: $0, originalFilename: meta.entries[$0.id]?.originalFilename) } ?? " ")
                 .font(.callout)
                 .foregroundStyle(Theme.textSecondary)
@@ -754,12 +758,24 @@ struct MacListPreview: View {
     }
 
     private func load() async {
+        sharpState = .idle
         guard let item else {
             image = nil
             shownID = nil
             return
         }
         let id = item.id
+        let target = ImageSizing.decodeTarget(
+            view: paneSize == .zero ? CGSize(width: 800, height: 600) : paneSize,
+            scale: ImageSizing.currentScale,
+            imagePixels: meta.entries[id]?.pixelSize,
+            zoomed: false
+        )
+        if item.kind != .video, let hit = ThumbnailStore.shared.cachedSharp(for: item, maxPixel: target) {
+            image = hit
+            shownID = id
+            return
+        }
         if let cached = ThumbnailStore.shared.cachedPreview(for: item) {
             image = cached
             shownID = id
@@ -770,18 +786,17 @@ struct MacListPreview: View {
             shownID = id
         }
         // Only decode a sharp version once the keyboard rests on the photo,
-        // so holding ↓ stays instant.
+        // so holding down-arrow stays instant.
         try? await Task.sleep(for: .milliseconds(150))
         guard !Task.isCancelled, item.kind != .video else { return }
-        if let cg = image?.cgImageCompat, shownID == id, max(cg.width, cg.height) >= 1600 { return }
-        let sharp: PlatformImage?
-        if item.assetLocalID != nil {
-            sharp = await ThumbnailStore.shared.loupeImage(for: item)
-        } else {
-            sharp = await ThumbnailStore.shared.thumbnail(for: item, maxPixel: 1600)
+        sharpState = .loading(progress: nil)
+        let result = await ThumbnailStore.shared.sharpImage(for: item, maxPixel: target) { p in
+            Task { @MainActor in
+                if shownID == id, case .loading = sharpState { sharpState = .loading(progress: p) }
+            }
         }
-        guard !Task.isCancelled, let sharp else { return }
-        image = sharp
-        shownID = id
+        guard !Task.isCancelled else { return }
+        if let sharp = result.image { image = sharp; shownID = id }
+        sharpState = result.isFinal ? .idle : (item.assetLocalID != nil ? .unavailable : .idle)
     }
 }

@@ -62,12 +62,18 @@ final class ThumbnailStore: @unchecked Sendable {
     /// one of these so pinch-resizing never triggers a re-decode per step.
     static let thumbBuckets: [CGFloat] = [240, 400, 640]
 
-    /// Synthetic bucket for loupe/full-size cache keys.
-    private static let loupeBucket: CGFloat = 8192
+    /// Sharp (loupe / preview pane) images: a small LRU by cost so memory stays
+    /// bounded (~6 full-size photos at most), separate from the thumbnails.
+    private let sharp = NSCache<NSString, PlatformImage>()
+    private let sharpGate = AsyncLimiter(limit: 1)
+    private let prefetchLock = NSLock()
+    private var prefetchTasks: [String: Task<Void, Never>] = [:]
 
     private init() {
         // Cost-based eviction: ~320 MB of decoded pixels, biggest wins first out.
         memory.totalCostLimit = 320 * 1024 * 1024
+        sharp.totalCostLimit = 400 * 1024 * 1024
+        sharp.countLimit = 6
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         cacheDir = caches.appendingPathComponent("Thumbnails", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
@@ -85,14 +91,114 @@ final class ThumbnailStore: @unchecked Sendable {
         return await image(for: url, maxPixel: maxPixel, diskCache: true)
     }
 
-    /// Loupe-size image: big enough for 100% focus checks. Not disk-cached
-    /// (too large); memory-cached only.
-    func loupeImage(for item: CardItem) async -> PlatformImage? {
-        if let assetID = item.assetLocalID {
-            return await assetImage(assetID: assetID, bucket: Self.loupeBucket)
+    /// Result of a sharp (view-sized) load.
+    struct SharpResult {
+        var image: PlatformImage?
+        /// False when only a degraded/preview image could be produced.
+        var isFinal: Bool
+        /// The final pass failed for a Photos asset (typically offline, with
+        /// the original only in iCloud).
+        var originalUnavailable: Bool { !isFinal && image != nil }
+    }
+
+    /// Sharp image for the loupe and the list preview, sized in device pixels
+    /// (`maxPixel` = long side, nil = full original). Independent of the grid
+    /// thumbnail caches and gates: files decode with ImageIO straight from the
+    /// original, Photos assets use a high-quality PhotoKit request with iCloud
+    /// download. `progress` reports 0...1 while PhotoKit downloads.
+    /// `background` (prefetch) goes through a small gate so it never competes
+    /// with the photo on screen.
+    func sharpImage(for item: CardItem, maxPixel: Int?, background: Bool = false,
+                    progress: @escaping @Sendable (Double) -> Void = { _ in }) async -> SharpResult {
+        if let hit = cachedSharp(for: item, maxPixel: maxPixel) { return SharpResult(image: hit, isFinal: true) }
+        if Task.isCancelled { return SharpResult(image: nil, isFinal: false) }
+        if background {
+            guard await sharpGate.acquire() else { return SharpResult(image: nil, isFinal: false) }
+            defer { sharpGate.release() }
+            if Task.isCancelled { return SharpResult(image: nil, isFinal: false) }
+            return await loadSharp(item: item, maxPixel: maxPixel, progress: progress)
         }
-        guard let url = item.previewURL else { return nil }
-        return await image(for: url, maxPixel: 8192, diskCache: false)
+        return await loadSharp(item: item, maxPixel: maxPixel, progress: progress)
+    }
+
+    private func loadSharp(item: CardItem, maxPixel: Int?,
+                           progress: @escaping @Sendable (Double) -> Void) async -> SharpResult {
+        let key = sharpKey(item.id, maxPixel)
+        if let assetID = item.assetLocalID {
+            let r = await PhotoLibrarySource.shared.sharpImage(assetID: assetID, maxPixel: maxPixel, progress: progress)
+            if r.isFinal, let image = r.image {
+                sharp.setObject(image, forKey: key as NSString, cost: Self.pixelCost(of: image))
+            }
+            return SharpResult(image: r.image, isFinal: r.isFinal)
+        }
+        guard let url = item.previewURL else { return SharpResult(image: nil, isFinal: false) }
+        let decoded: PlatformImage? = await Task.detached(priority: .userInitiated) {
+            Self.decodeSharp(url: url, maxPixel: maxPixel)
+        }.value
+        guard let decoded else { return SharpResult(image: nil, isFinal: false) }
+        sharp.setObject(decoded, forKey: key as NSString, cost: Self.pixelCost(of: decoded))
+        return SharpResult(image: decoded, isFinal: true)
+    }
+
+    /// A cached sharp image that satisfies `maxPixel` (exact bucket, or the
+    /// full original, which satisfies any target).
+    func cachedSharp(for item: CardItem, maxPixel: Int?) -> PlatformImage? {
+        if let hit = sharp.object(forKey: sharpKey(item.id, maxPixel) as NSString) { return hit }
+        if maxPixel != nil, let full = sharp.object(forKey: sharpKey(item.id, nil) as NSString) { return full }
+        return nil
+    }
+
+    /// Warms the sharp cache for `items` (neighbours of the photo on screen)
+    /// and cancels prefetches for photos no longer wanted, which also stops
+    /// their iCloud downloads.
+    func prefetchSharp(items: [CardItem], maxPixel: Int?) {
+        let wanted = Set(items.map(\.id))
+        prefetchLock.lock()
+        for (id, task) in prefetchTasks where !wanted.contains(id) {
+            task.cancel()
+            prefetchTasks[id] = nil
+        }
+        var toStart: [CardItem] = []
+        for item in items where prefetchTasks[item.id] == nil && item.kind != .video {
+            toStart.append(item)
+        }
+        for item in toStart {
+            let task = Task.detached(priority: .utility) { [weak self] in
+                _ = await self?.sharpImage(for: item, maxPixel: maxPixel, background: true)
+            }
+            prefetchTasks[item.id] = task
+        }
+        prefetchLock.unlock()
+    }
+
+    private func sharpKey(_ id: String, _ maxPixel: Int?) -> String { "sharp|\(id)|\(maxPixel ?? 0)" }
+
+    /// ImageIO decode at view size from the ORIGINAL file (never from the grid
+    /// thumbnail). Never upscales past the source's pixel size.
+    private static func decodeSharp(url: URL, maxPixel: Int?) -> PlatformImage? {
+        guard !Task.isCancelled else { return nil }
+        let ext = url.pathExtension.lowercased()
+        guard !FileTypes.video.contains(ext) else { return videoPosterFrame(url: url, maxPixel: CGFloat(maxPixel ?? 4096)) }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        var full = 0
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int {
+            full = max(w, h)
+        }
+        var target = maxPixel ?? full
+        if full > 0 { target = min(target > 0 ? target : full, full) }
+        if target <= 0 { target = 8192 }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: target
+        ]
+        if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            return PlatformImage.fromCGImage(cg)
+        }
+        if FileTypes.raw.contains(ext) { return ciRawRender(url: url, maxPixel: CGFloat(target)) }
+        return nil
     }
 
     /// Best already-available image for an item, largest first — checked
@@ -103,7 +209,7 @@ final class ThumbnailStore: @unchecked Sendable {
         if let assetID = item.assetLocalID {
             // Photos-library assets are memory-only (PhotoKit has its own
             // disk caches); scan every bucket, largest first.
-            for px in [Self.loupeBucket] + Self.thumbBuckets.reversed() {
+            for px in Self.thumbBuckets.reversed() {
                 if let hit = memory.object(forKey: assetKey(assetID, bucket: px) as NSString) {
                     return hit
                 }
@@ -111,7 +217,7 @@ final class ThumbnailStore: @unchecked Sendable {
             return nil
         }
         guard let url = item.previewURL else { return nil }
-        for px in [8192] + Self.thumbBuckets.reversed() {
+        for px in Self.thumbBuckets.reversed() {
             if let hit = memory.object(forKey: cacheKey(url: url, maxPixel: px) as NSString) {
                 return hit
             }
@@ -134,6 +240,7 @@ final class ThumbnailStore: @unchecked Sendable {
 
     func clearCache() {
         memory.removeAllObjects()
+        sharp.removeAllObjects()
         try? FileManager.default.removeItem(at: cacheDir)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
     }
@@ -161,12 +268,7 @@ final class ThumbnailStore: @unchecked Sendable {
         if Task.isCancelled { return nil }
         if let hit = memory.object(forKey: key as NSString) { return hit }
 
-        let fetched: PlatformImage?
-        if bucket >= Self.loupeBucket {
-            fetched = await PhotoLibrarySource.shared.fullImage(assetID: assetID)
-        } else {
-            fetched = await PhotoLibrarySource.shared.thumbnail(assetID: assetID, maxPixel: bucket)
-        }
+        let fetched = await PhotoLibrarySource.shared.thumbnail(assetID: assetID, maxPixel: bucket)
         if let fetched {
             memory.setObject(fetched, forKey: key as NSString, cost: Self.pixelCost(of: fetched))
         }

@@ -148,14 +148,48 @@ final class PhotoLibrarySource {
         )
     }
 
-    /// Full-resolution image for the loupe.
-    func fullImage(assetID: String) async -> PlatformImage? {
-        guard let asset = fetchAsset(assetID) else { return nil }
-        return await requestImage(
-            asset: asset,
-            targetSize: PHImageManagerMaximumSize,
-            contentMode: .aspectFit
-        )
+    /// Sharp image for the loupe / preview pane. `maxPixel` is the long side
+    /// in device pixels (nil = full original). Uses the high-quality final
+    /// pass with iCloud downloads allowed and reports download progress
+    /// (0...1). When the final pass fails (offline) the best degraded image
+    /// seen is returned with `isFinal == false`.
+    func sharpImage(assetID: String, maxPixel: Int?,
+                    progress: @escaping @Sendable (Double) -> Void) async -> (image: PlatformImage?, isFinal: Bool) {
+        guard let asset = fetchAsset(assetID) else { return (nil, false) }
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = maxPixel == nil ? .none : .exact
+        options.progressHandler = { value, _, _, _ in progress(value) }
+        let targetSize = maxPixel.map { CGSize(width: $0, height: $0) } ?? PHImageManagerMaximumSize
+        let once = ResumeOnce()
+        let canceller = RequestCanceller()
+        let degradedBox = DegradedBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<(image: PlatformImage?, isFinal: Bool), Never>) in
+                let requestID = PHImageManager.default().requestImage(
+                    for: asset, targetSize: targetSize, contentMode: .aspectFit, options: options
+                ) { image, info in
+                    let degraded = (info?[PHImageResultIsDegradedKey] as? NSNumber)?.boolValue ?? false
+                    if degraded {
+                        if let image { degradedBox.value = image }
+                        return
+                    }
+                    guard once.claim() else { return }
+                    if let image {
+                        continuation.resume(returning: (image, true))
+                    } else {
+                        continuation.resume(returning: (degradedBox.value, false))
+                    }
+                }
+                canceller.arm {
+                    PHImageManager.default().cancelImageRequest(requestID)
+                    if once.claim() { continuation.resume(returning: (nil, false)) }
+                }
+            }
+        } onCancel: {
+            canceller.cancel()
+        }
     }
 
     /// Cheap per-asset facts straight off PHAsset — no image data is
@@ -408,6 +442,10 @@ private final class RequestCanceller: @unchecked Sendable {
         lock.unlock()
         action?()
     }
+}
+
+private final class DegradedBox: @unchecked Sendable {
+    var value: PlatformImage?
 }
 
 /// Guards a checked continuation against double-resume from callback APIs
