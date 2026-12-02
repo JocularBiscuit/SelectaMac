@@ -315,6 +315,13 @@ struct MacProjectView: View {
         } message: {
             Text(shareCoordinator.errorMessage ?? "")
         }
+        .task(id: "\(project.persistentModelID.hashValue)|\(library.items.count)|\(library.isLoading)") {
+            guard !library.isLoading, !library.items.isEmpty else { return }
+            PreviewCache.shared.configure(screenLongSidePixels:
+                (NSScreen.main.map { max($0.frame.width, $0.frame.height) } ?? 1440) * ImageSizing.currentScale)
+            PreviewCache.shared.enqueue(items: library.items)
+        }
+        .onDisappear { PreviewCache.shared.cancelAll() }
         .task(id: project.persistentModelID) {
             library.openProject(project)
             // After the click that opened the project is fully handled.

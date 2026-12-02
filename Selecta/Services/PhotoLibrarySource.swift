@@ -148,6 +148,12 @@ final class PhotoLibrarySource {
         )
     }
 
+    /// Staleness stamp (modification date) for the preview cache.
+    func modificationStamp(assetID: String) -> String? {
+        guard let asset = fetchAsset(assetID) else { return nil }
+        return PreviewCacheKey.assetStamp(modified: asset.modificationDate ?? asset.creationDate)
+    }
+
     /// Sharp image for the loupe / preview pane. `maxPixel` is the long side
     /// in device pixels (nil = full original). Uses the high-quality final
     /// pass with iCloud downloads allowed and reports download progress

@@ -85,6 +85,17 @@ final class ThumbnailStore: @unchecked Sendable {
     func thumbnail(for item: CardItem, maxPixel: CGFloat) async -> PlatformImage? {
         if let assetID = item.assetLocalID {
             let bucket = Self.thumbBuckets.first { $0 >= maxPixel } ?? Self.thumbBuckets[Self.thumbBuckets.count - 1]
+            let key = assetKey(assetID, bucket: bucket) as NSString
+            if let hit = memory.object(forKey: key) { return hit }
+            if PreviewCache.shared.isEnabled, item.kind != .video {
+                let fromPreview: PlatformImage? = await Task.detached(priority: .userInitiated) {
+                    PreviewCache.shared.image(for: item, minPixels: Int(bucket), downsampleTo: Int(bucket))
+                }.value
+                if let fromPreview {
+                    memory.setObject(fromPreview, forKey: key, cost: Self.pixelCost(of: fromPreview))
+                    return fromPreview
+                }
+            }
             return await assetImage(assetID: assetID, bucket: bucket)
         }
         guard let url = item.previewURL else { return nil }
@@ -112,6 +123,16 @@ final class ThumbnailStore: @unchecked Sendable {
                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async -> SharpResult {
         if let hit = cachedSharp(for: item, maxPixel: maxPixel) { return SharpResult(image: hit, isFinal: true) }
         if Task.isCancelled { return SharpResult(image: nil, isFinal: false) }
+        // Background preview cache (instant, works offline) when big enough.
+        if let maxPixel, item.kind != .video {
+            let hit: PlatformImage? = await Task.detached(priority: .userInitiated) {
+                PreviewCache.shared.image(for: item, minPixels: maxPixel)
+            }.value
+            if let hit {
+                sharp.setObject(hit, forKey: sharpKey(item.id, maxPixel) as NSString, cost: Self.pixelCost(of: hit))
+                return SharpResult(image: hit, isFinal: true)
+            }
+        }
         if background {
             guard await sharpGate.acquire() else { return SharpResult(image: nil, isFinal: false) }
             defer { sharpGate.release() }
@@ -138,6 +159,27 @@ final class ThumbnailStore: @unchecked Sendable {
         guard let decoded else { return SharpResult(image: nil, isFinal: false) }
         sharp.setObject(decoded, forKey: key as NSString, cost: Self.pixelCost(of: decoded))
         return SharpResult(image: decoded, isFinal: true)
+    }
+
+    /// Preview for the disk cache: RAW uses the embedded JPEG when it is big
+    /// enough, otherwise the file is rendered at `maxPixel`.
+    static func generatePreview(url: URL, maxPixel: Int) -> PlatformImage? {
+        guard !Task.isCancelled else { return nil }
+        let ext = url.pathExtension.lowercased()
+        if FileTypes.raw.contains(ext),
+           let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary),
+               max(cg.width, cg.height) >= maxPixel * 9 / 10 {
+                return PlatformImage.fromCGImage(cg)
+            }
+        }
+        return decodeSharp(url: url, maxPixel: maxPixel)
     }
 
     /// A cached sharp image that satisfies `maxPixel` (exact bucket, or the

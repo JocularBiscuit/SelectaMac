@@ -101,6 +101,9 @@ private struct ViewingSettingsPane: View {
     @AppStorage(SettingsKeys.thumbSize) private var thumbSize = 160.0
     @AppStorage(SettingsKeys.loupeBlackBackground) private var loupeBlackBackground = true
     @AppStorage(SettingsKeys.histogramVisible) private var histogramVisible = false
+    @AppStorage(SettingsKeys.previewQuality) private var previewQuality = "high"
+    @AppStorage(SettingsKeys.previewCacheCapGB) private var previewCapGB = 5
+    @State private var previewCacheSize: Int64 = 0
 
     var body: some View {
         Form {
@@ -131,9 +134,44 @@ private struct ViewingSettingsPane: View {
             } footer: {
                 SettingsFootnote("Pure black behind photos gives maximum contrast. Off uses the dark chrome colour.")
             }
+
+            Section {
+                Picker("Preview quality", selection: $previewQuality) {
+                    Text("Fast").tag("fast")
+                    Text("High").tag("high")
+                }
+                .pickerStyle(.segmented)
+                Picker("Cache size limit", selection: $previewCapGB) {
+                    ForEach([1, 2, 5, 10, 20], id: \.self) { Text("\($0) GB").tag($0) }
+                }
+                LabeledContent("Preview cache") {
+                    HStack(spacing: 12) {
+                        Text(ByteCountFormatter.string(fromByteCount: previewCacheSize, countStyle: .file))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Button("Clear Preview Cache") {
+                            PreviewCache.shared.clear()
+                            previewCacheSize = PreviewCache.shared.sizeBytes()
+                        }
+                        .disabled(previewCacheSize == 0)
+                    }
+                }
+            } header: {
+                Text("Previews")
+            } footer: {
+                SettingsFootnote("High prepares large previews in the background so photos open sharp and work offline, including iCloud originals. Fast skips that and uses embedded or low-resolution previews. The oldest previews are removed when the limit is reached.")
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 300)
+        .frame(width: 480, height: 560)
+        .task { previewCacheSize = PreviewCache.shared.sizeBytes() }
+        .onChange(of: previewQuality) { _, _ in
+            if previewQuality == "fast" { PreviewCache.shared.cancelAll() }
+        }
+        .onChange(of: previewCapGB) { _, _ in
+            PreviewCache.shared.evictIfNeeded()
+            previewCacheSize = PreviewCache.shared.sizeBytes()
+        }
     }
 }
 

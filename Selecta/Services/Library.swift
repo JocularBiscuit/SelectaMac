@@ -1658,6 +1658,9 @@ enum SettingsKeys {
     static let projectSort = "projectSort"
     static let histogramVisible = "histogramVisible"
     static let loupeBlackBackground = "loupeBlackBackground"
+    /// "high" (default, background preview cache) or "fast".
+    static let previewQuality = "previewQuality"
+    static let previewCacheCapGB = "previewCacheCapGB"
     static let exportDestBookmark = "exportDestBookmark"
     static let exportAlbumName = "exportAlbumName"
 }

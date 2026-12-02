@@ -192,6 +192,8 @@ struct MacProjectFooter: View {
             Text("\(count) shots")
                 .foregroundStyle(Theme.textSecondary)
             Spacer()
+            MacPreviewProgressView(progress: PreviewCache.shared.progress)
+            Spacer()
             Text(hint)
                 .foregroundStyle(Theme.textTertiary)
                 .lineLimit(1)
@@ -298,5 +300,39 @@ struct MacProjectFooter: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Theme.surfaceElevated)
+    }
+}
+
+
+/// "Preparing previews 34 of 107" with a thin bar. Fixed width and height, so
+/// it fades in and out without moving anything around it.
+struct MacPreviewProgressView: View {
+    let progress: PreviewProgress
+
+    private var finished: Int { progress.done + progress.offline + progress.failed }
+
+    private var label: String {
+        if progress.isRunning { return "Preparing previews \(finished) of \(progress.total)" }
+        var notes: [String] = []
+        if progress.offline > 0 { notes.append("\(progress.offline) not available offline") }
+        if progress.failed > 0 { notes.append("\(progress.failed) failed") }
+        return notes.joined(separator: ", ")
+    }
+
+    var body: some View {
+        let visible = progress.total > 0 && (progress.isRunning || progress.hasNote)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+            ProgressView(value: Double(finished), total: Double(max(progress.total, 1)))
+                .progressViewStyle(.linear)
+                .controlSize(.mini)
+                .opacity(progress.isRunning ? 1 : 0)
+        }
+        .frame(width: 240, height: 24, alignment: .leading)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(false)
     }
 }
