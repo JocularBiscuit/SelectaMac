@@ -14,7 +14,17 @@ struct MacThumbCell: View {
     /// Decode size in device pixels; the grid raises it for large thumbnails.
     var maxPixel: CGFloat = 400
     var onNeedsRawCheck: ((String) -> Void)? = nil
+    /// Non-nil while the project is in numbering mode: unnumbered cells
+    /// show an empty circle where the number goes, and on hover a ghost
+    /// badge with the number a click would give.
+    var numbering: Numbering? = nil
 
+    struct Numbering: Equatable {
+        /// The number the next click on an unnumbered photo gets.
+        var next: Int
+    }
+
+    @State private var isHovering = false
     @State private var image: PlatformImage?
     @State private var loadFailed = false
 
@@ -61,11 +71,14 @@ struct MacThumbCell: View {
         }
         .opacity(item.flag == .reject ? 0.35 : 1)
         .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
         // Marks change instantly, never animated (same rule as iOS).
         .animation(nil, value: item.rating)
         .animation(nil, value: item.flag)
         .animation(nil, value: item.label)
         .animation(nil, value: item.postOrder)
+        .animation(nil, value: numbering)
+        .animation(nil, value: isHovering)
         .animation(nil, value: isSelected)
         .animation(nil, value: isFocused)
         .task(id: "\(item.id)|\(Int(maxPixel))") {
@@ -170,16 +183,34 @@ struct MacThumbCell: View {
     @ViewBuilder
     private var postOrderBadge: some View {
         if let number = item.postOrder {
-            Text(verbatim: "\(number)")
-                .font(.system(size: 12, weight: .bold).monospacedDigit())
-                .foregroundStyle(.black)
-                .padding(.horizontal, 6)
-                .frame(minWidth: 22, minHeight: 22)
-                .background(Theme.accent, in: Capsule())
-                .padding(.top, 4)
-                .allowsHitTesting(false)
-                .accessibilityLabel("Posting number \(number)")
+            numberBadge(number)
+        } else if let numbering {
+            // Same size and place as the solid badge, so nothing moves.
+            if isHovering {
+                numberBadge(numbering.next).opacity(0.55)
+                    .accessibilityHidden(true)
+            } else {
+                Circle()
+                    .strokeBorder(.white.opacity(0.6), lineWidth: 1.5)
+                    .background(Circle().fill(.black.opacity(0.15)))
+                    .frame(width: 22, height: 22)
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
+    }
+
+    private func numberBadge(_ number: Int) -> some View {
+        Text(verbatim: "\(number)")
+            .font(.system(size: 12, weight: .bold).monospacedDigit())
+            .foregroundStyle(.black)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 22, minHeight: 22)
+            .background(Theme.accent, in: Capsule())
+            .padding(.top, 4)
+            .allowsHitTesting(false)
+            .accessibilityLabel("Posting number \(number)")
     }
 
     @ViewBuilder

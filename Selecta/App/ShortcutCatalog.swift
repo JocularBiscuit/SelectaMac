@@ -170,8 +170,12 @@ enum ShortcutCatalog {
     static let numberSelection = ShortcutEntry("Number selection in click order", keys: "⇧N")
     static let moveNumber = ShortcutEntry("Move number earlier / later", keys: "⌥← / ⌥→")
     static let moveNumberList = ShortcutEntry("Move number earlier / later (list)", keys: "⌥↑ / ⌥↓")
+    /// The one sentence that explains numbering mode (footer bar, cheat sheet
+    /// and hover help use it): a click adds, another click removes.
+    static let numberingFlow = "click to add, click again to remove · Esc done"
+    static let clickNumber = ShortcutEntry("Click: add next number / remove it (numbering mode)", keys: "Click")
     /// Numbering mode only. Digits type a number instead of setting stars.
-    static let typeNumber = ShortcutEntry("Type a number (numbering mode)", keys: "0–9")
+    static let typeNumber = ShortcutEntry("Type a place, others shift later (numbering mode)", keys: "0–9")
     static let applyNumber = ShortcutEntry("Apply / cancel typed number", keys: "Return / Esc")
     /// ⌘Z while numbering. Shown, not bound: Edit ▸ Undo owns ⌘Z and
     /// `MacProjectActions.undo()` routes it to the last number here.
@@ -266,7 +270,7 @@ enum ShortcutCatalog {
                     toggleNumber, moveNumber,
                     info, details, zoom, filmstrip, histogram, loupeRemove, closeLoupe, copyOriginals]
         case .numbering:
-            return [numbering, typeNumber, applyNumber, toggleNumber, numberSelection, moveNumber, moveNumberList,
+            return [numbering, clickNumber, typeNumber, applyNumber, toggleNumber, numberSelection, moveNumber, moveNumberList,
                     setNumber, postingOrder, undoLastNumber, stopNumbering]
         case .preview:
             return [preview, livePreview, previewMove, previewDragReorder, previewStory, previewPost, previewGrid, previewStep, previewPause, closeSheet]

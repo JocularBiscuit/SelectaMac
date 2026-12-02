@@ -85,8 +85,8 @@ struct MacListView: View {
                 actions: actions,
                 count: rows.count,
                 hint: localSort == nil && actions.canReorderByDrag
-                    ? "Drag rows to renumber · N number · ⌥-drag to copy out · ⌘C copy · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
-                    : "⌥-drag to copy out · ⌘C copy · Arrows move · ⇧/⌘-click for more · N number · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    ? "Drag rows to renumber · N add / remove number · ⌥-drag to copy out · ⌘C copy · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    : "⌥-drag to copy out · ⌘C copy · Arrows move · ⇧/⌘-click for more · N add / remove number · 0–5 rate · P pick · X reject · Return to view · G grid"
             )
         }
         .animation(nil, value: library.selection)
@@ -306,7 +306,7 @@ struct MacListView: View {
             }
         case .flag:
             MacListFlagControl(flag: item.flag) { flag in
-                library.batchSetFlag(flag, ids: Set(actions.targetIDs(for: item.id)))
+                library.batchToggleFlag(flag, ids: Set(actions.targetIDs(for: item.id)))
             }
         case .number:
             passiveText(item.postOrder.map { String($0) } ?? "", primary: true)
@@ -333,8 +333,8 @@ struct MacListView: View {
         let idSet = Set(ids)
         Button("Open") { onOpenLoupe(item.id, rows.map(\.id)) }
         Divider()
-        Button("Pick") { library.batchSetFlag(.pick, ids: idSet) }
-        Button("Reject") { library.batchSetFlag(.reject, ids: idSet) }
+        Button("Pick") { library.batchToggleFlag(.pick, ids: idSet) }
+        Button("Reject") { library.batchToggleFlag(.reject, ids: idSet) }
         Button("Unflag") { library.batchSetFlag(.none, ids: idSet) }
         Menu("Rating") {
             ForEach(0...5, id: \.self) { n in

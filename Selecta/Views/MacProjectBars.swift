@@ -93,7 +93,7 @@ struct MacProjectHeader: View {
                 .background(actions.isNumbering ? Theme.accent : Theme.surfaceElevated, in: Capsule())
         }
         .buttonStyle(.plain)
-        .help(actions.isNumbering ? "Stop numbering" : "Number photos in posting order")
+        .help(actions.isNumbering ? "Stop numbering (Esc)" : "Numbering: \(ShortcutCatalog.numberingFlow)")
         .shortcutHint(ShortcutCatalog.numbering, alignment: .bottom, outset: 6)
         .accessibilityLabel(actions.isNumbering ? "Stop numbering" : "Number photos")
     }
@@ -206,15 +206,10 @@ struct MacProjectFooter: View {
 
     private var numberingBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Click photos in posting order")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(verbatim: "Next: \(library.nextFreePostOrder) · Type a number · N add/remove · ⌥←/→ move")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-            }
+            Text(verbatim: "Numbering · Next: \(library.nextClickNumber) · \(ShortcutCatalog.numberingFlow)")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
             Spacer(minLength: 8)
             Button {
                 actions.undoLastNumber()
@@ -233,7 +228,8 @@ struct MacProjectFooter: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Theme.surfaceElevated)
+        .background(Theme.accent.opacity(0.2))
+        .overlay(alignment: .top) { Rectangle().fill(Theme.accent).frame(height: 2) }
     }
 
     private var batchBar: some View {
@@ -257,7 +253,7 @@ struct MacProjectFooter: View {
             Divider().frame(height: 16)
 
             Button {
-                library.batchSetFlag(.pick, ids: library.selection)
+                library.batchToggleFlag(.pick, ids: library.selection)
             } label: {
                 Label("Pick", systemImage: "flag.fill")
             }
@@ -265,7 +261,7 @@ struct MacProjectFooter: View {
             .shortcutHint(ShortcutCatalog.pick, alignment: .top)
 
             Button {
-                library.batchSetFlag(.reject, ids: library.selection)
+                library.batchToggleFlag(.reject, ids: library.selection)
             } label: {
                 Label("Reject", systemImage: "xmark")
             }

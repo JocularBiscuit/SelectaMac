@@ -42,7 +42,7 @@ enum MacProjectLayout: String, CaseIterable, Identifiable {
 // MARK: - Bare photo keys (grid and list)
 
 /// The bare keys that mark photos: 0–5 rating, P pick, X reject, U unflag,
-/// 6–9 colour label. One table for the grid and the list, the same keys as
+/// 6–9 colour label. P and X toggle (all already flagged → unflag). One table for the grid and the list, the same keys as
 /// the loupe and `ShortcutCatalog`.
 enum MacPhotoKey: Equatable {
     case rate(Int)
@@ -73,7 +73,7 @@ enum MacPhotoKey: Equatable {
         case .rate(let stars):
             library.batchSetRating(stars, ids: ids)
         case .flag(let flag):
-            library.batchSetFlag(flag, ids: ids)
+            library.batchToggleFlag(flag, ids: ids)
         case .label(let label):
             let allHaveIt = ids.allSatisfy { library.item(id: $0)?.label == label }
             library.batchSetLabel(allHaveIt ? nil : label, ids: ids)

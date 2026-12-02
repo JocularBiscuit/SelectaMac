@@ -206,7 +206,7 @@ final class KeyboardNumberingTests: XCTestCase {
         actions.typeNumberDigit("4", target: "t|A")
         XCTAssertNil(number(library, "A"))
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(number(library, "A"), 4)
+        XCTAssertEqual(number(library, "A"), 1, "typed 4 with nothing numbered lands at the end, no gap")
         XCTAssertFalse(actions.hasNumberBuffer)
     }
 

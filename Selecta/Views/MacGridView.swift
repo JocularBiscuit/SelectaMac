@@ -4,8 +4,8 @@ import AppKit
 /// The culling grid, Mac-native: click / ⌘-click / ⇧-click to select with
 /// the mouse, drag across photos to select a run, keyboard to rate and flag
 /// and move — the equivalent of iOS' GridScreen, built for a pointer and a
-/// keyboard instead of touch. In numbering mode a click numbers a photo
-/// instead of selecting it.
+/// keyboard instead of touch. Outside numbering mode a click only selects;
+/// in numbering mode it adds the photo as the next number or removes it.
 struct MacGridView: View {
     @Bindable var library: Library
     let actions: MacProjectActions
@@ -168,8 +168,8 @@ struct MacGridView: View {
                 actions: actions,
                 count: items.count,
                 hint: actions.canReorderByDrag
-                    ? "Drag photos to renumber · N number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
-                    : "Click to select · drag across for more · N number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
+                    ? "Drag photos to renumber · N add / remove number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
+                    : "Click to select · drag across for more · N add / remove number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
             )
         }
         .animation(nil, value: actions.isNumbering)
@@ -186,7 +186,8 @@ struct MacGridView: View {
             showCheckbox: !actions.isNumbering,
             showFilename: showFilenames,
             maxPixel: metrics.thumbnailPixels,
-            onNeedsRawCheck: { library.checkRawFlagIfNeeded(itemID: $0) }
+            onNeedsRawCheck: { library.checkRawFlagIfNeeded(itemID: $0) },
+            numbering: actions.isNumbering ? MacThumbCell.Numbering(next: library.nextClickNumber) : nil
         )
         .overlay { numberEntryBadge(for: item) }
         .id(item.id)
@@ -200,8 +201,8 @@ struct MacGridView: View {
         let idSet = Set(ids)
         Button("Open") { onOpenLoupe(item.id) }
         Divider()
-        Button("Pick") { library.batchSetFlag(.pick, ids: idSet) }
-        Button("Reject") { library.batchSetFlag(.reject, ids: idSet) }
+        Button("Pick") { library.batchToggleFlag(.pick, ids: idSet) }
+        Button("Reject") { library.batchToggleFlag(.reject, ids: idSet) }
         Button("Unflag") { library.batchSetFlag(.none, ids: idSet) }
         Menu("Rating") {
             ForEach(0...5, id: \.self) { n in
@@ -225,7 +226,8 @@ struct MacGridView: View {
     /// Mouse-down on a photo acts at once (select, ⌘/⇧-click, or open on
     /// a double-click); moving with the button held drag-selects the run.
     /// In numbering mode a click (press and release on the same photo)
-    /// numbers or un-numbers it and dragging selects nothing.
+    /// adds or removes its number and dragging selects nothing; outside it
+    /// a click never changes a number.
     ///
     /// Why one DragGesture instead of `onTapGesture(count: 2)` plus
     /// `onTapGesture(count: 1)` on each cell: the single tap then waits for
@@ -292,11 +294,13 @@ struct MacGridView: View {
                     }
                     return
                 }
-                guard case .numbering(let start)? = pointerPress,
+                // Only a real click (same photo, little movement) numbers,
+                // and only in numbering mode (`clickNumber` checks it too).
+                guard actions.isNumbering, case .numbering(let start)? = pointerPress,
                       MacGridClick.isClick(translation: value.translation),
                       metrics.index(at: value.location, count: items.count) == start,
                       items.indices.contains(start) else { return }
-                actions.toggleNumber(id: items[start].id)
+                actions.clickNumber(id: items[start].id)
             }
     }
 
@@ -317,6 +321,13 @@ struct MacGridView: View {
         actions.commitNumberBuffer()
         focusedIndex = index
         if actions.isNumbering {
+            // A double-click opens the photo and takes its first click's
+            // number change back; it never numbers on its own.
+            if Self.currentClickCount >= 2 {
+                pointerPress = .ignored
+                if actions.clickNumber(id: items[index].id, clickCount: 2) { onOpenLoupe(items[index].id) }
+                return
+            }
             pointerPress = .numbering(start: index)
             return
         }

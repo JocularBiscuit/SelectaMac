@@ -114,17 +114,55 @@ struct MacNumberBuffer: Equatable {
 // MARK: - List edits
 
 enum MacPostOrderEdit {
+    /// `order` renumbered 1…N in its current sequence (gaps closed).
+    static func compacted(_ order: [String: Int]) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for (index, entry) in order.sorted(by: { $0.value < $1.value }).enumerated() {
+            result[entry.key] = index + 1
+        }
+        return result
+    }
+
+    /// The number the next added photo gets: one past the count, because the
+    /// order is always kept as 1…N without gaps.
+    static func nextNumber(in order: [String: Int]) -> Int { order.count + 1 }
+
     /// `order` with every id of `ids` that has no number yet given the next
-    /// numbers after the highest one, in the order of `ids`. Numbered photos
-    /// keep their number. Nil when nothing changes.
+    /// numbers, in the order of `ids`. Numbered photos keep their place (gaps
+    /// left by older edits are closed first). Nil when nothing changes.
     static func appending(_ ids: [String], to order: [String: Int]) -> [String: Int]? {
-        var result = order
-        var next = (order.values.max() ?? 0) + 1
+        var result = compacted(order)
+        var next = result.count + 1
         for id in ids where result[id] == nil {
             result[id] = next
             next += 1
         }
         return result == order ? nil : result
+    }
+
+    /// Click / N on one photo: unnumbered → the next number (click order),
+    /// numbered → removed and everything after it moves up by one.
+    static func toggled(_ id: String, in order: [String: Int]) -> [String: Int] {
+        var result = compacted(order)
+        if let removed = result[id] {
+            result[id] = nil
+            for (other, number) in result where number > removed { result[other] = number - 1 }
+        } else {
+            result[id] = result.count + 1
+        }
+        return result
+    }
+
+    /// A typed number: `id` is inserted at place `number` (clamped to
+    /// 1…N, so typing 40 with 5 numbered puts it last); everything from there
+    /// shifts one place later. The order stays 1…N, with no gap.
+    static func placing(_ id: String, at number: Int, in order: [String: Int]) -> [String: Int] {
+        var sequence = order.sorted { $0.value < $1.value }.map(\.key).filter { $0 != id }
+        let index = max(0, min(number - 1, sequence.count))
+        sequence.insert(id, at: index)
+        var result: [String: Int] = [:]
+        for (offset, key) in sequence.enumerated() { result[key] = offset + 1 }
+        return result
     }
 
     /// `order` after moving `id` one place earlier (`delta` < 0) or later
@@ -145,4 +183,47 @@ enum MacPostOrderEdit {
         result[neighbour.key] = number
         return result
     }
+}
+
+// MARK: - Click numbering (numbering mode only)
+
+/// The state machine behind clicking photos in numbering mode, Instagram
+/// style: a click on an unnumbered photo adds it as the next number, a click
+/// on a numbered one removes it (the later ones move up). Outside numbering
+/// mode a click never changes numbers. A double-click opens the photo and
+/// leaves the numbers as they were before it: its second click takes the
+/// first click's change back, so it never counts as add + remove.
+struct MacClickNumbering: Equatable {
+    struct Outcome: Equatable {
+        /// The new order, nil when nothing changes.
+        var order: [String: Int]?
+        /// The click was a double-click: open the photo.
+        var opensLoupe: Bool
+    }
+
+    private var last: (id: String, before: [String: Int], after: [String: Int])?
+
+    static func == (a: MacClickNumbering, b: MacClickNumbering) -> Bool {
+        a.last?.id == b.last?.id && a.last?.after == b.last?.after
+    }
+
+    mutating func click(_ id: String, clickCount: Int, order: [String: Int], isNumbering: Bool) -> Outcome {
+        guard isNumbering else {
+            last = nil
+            return Outcome(order: nil, opensLoupe: clickCount >= 2)
+        }
+        if clickCount >= 2 {
+            defer { last = nil }
+            if let last, last.id == id, last.after == order {
+                return Outcome(order: last.before, opensLoupe: true)
+            }
+            return Outcome(order: nil, opensLoupe: true)
+        }
+        let after = MacPostOrderEdit.toggled(id, in: order)
+        last = (id, order, after)
+        return Outcome(order: after, opensLoupe: false)
+    }
+
+    /// Forget the last click (mode ended, order changed some other way).
+    mutating func reset() { last = nil }
 }

@@ -488,9 +488,26 @@ final class Library {
     /// use. No-op if it already has one.
     func appendPostOrder(id: String) {
         guard let project = openedProject, project.postOrder[id] == nil else { return }
-        var order = project.postOrder
-        order[id] = (order.values.max() ?? 0) + 1
+        commitPostOrder(MacPostOrderEdit.toggled(id, in: project.postOrder), to: project)
+    }
+
+    /// The number a click on an unnumbered photo would give right now.
+    var nextClickNumber: Int { MacPostOrderEdit.nextNumber(in: openedProject?.postOrder ?? [:]) }
+
+    /// The open project's numbers (empty without a project).
+    var currentPostOrder: [String: Int] { openedProject?.postOrder ?? [:] }
+
+    /// Replace the open project's numbers (click numbering, undo).
+    func setPostOrder(_ order: [String: Int]) {
+        guard let project = openedProject, project.postOrder != order else { return }
         commitPostOrder(order, to: project)
+    }
+
+    /// A typed number: insert the photo at that place, the rest shifts
+    /// later, the order stays 1…N.
+    func insertPostOrder(id: String, at number: Int) {
+        guard let project = openedProject else { return }
+        commitPostOrder(MacPostOrderEdit.placing(id, at: number, in: project.postOrder), to: project)
     }
 
     /// Give every photo of `ids` that has no number yet the next numbers, in
@@ -510,12 +527,9 @@ final class Library {
     @discardableResult
     func togglePostOrder(id: String) -> Bool {
         guard let project = openedProject else { return false }
-        if project.postOrder[id] != nil {
-            removePostOrderClosingGap(id: id)
-            return false
-        }
-        appendPostOrder(id: id)
-        return true
+        let wasNumbered = project.postOrder[id] != nil
+        commitPostOrder(MacPostOrderEdit.toggled(id, in: project.postOrder), to: project)
+        return !wasNumbered
     }
 
     /// ⌥← / ⌥→: one place earlier (`delta` < 0) or later (> 0) in the
@@ -1584,6 +1598,17 @@ final class Library {
     func batchSetRating(_ rating: Int, ids: Set<String>) { for id in ids { setRating(rating, for: id) } }
     func batchSetFlag(_ flag: Flag, ids: Set<String>) {
         for id in ids { mutate(id: id) { $0.flag = flag } }
+    }
+
+    /// What P / X (and their buttons and menu items) do to `ids`: when every
+    /// photo already has `flag` it is removed from all of them, otherwise it
+    /// is set on all (Lightroom's rule). One photo toggles the same way.
+    /// Never touches the selection or the cursor.
+    func batchToggleFlag(_ flag: Flag, ids: Set<String>) {
+        let known = ids.filter { item(id: $0) != nil }
+        guard !known.isEmpty else { return }
+        let allHaveIt = flag != .none && known.allSatisfy { item(id: $0)?.flag == flag }
+        batchSetFlag(allHaveIt || flag == .none ? .none : flag, ids: known)
     }
     func batchSetLabel(_ label: ColorLabel?, ids: Set<String>) {
         for id in ids { mutate(id: id) { $0.label = label } }

@@ -279,7 +279,7 @@ struct SelectaCommands: Commands {
             }
         }
         guard let grid = gridSelection else { return nil }
-        return { grid.library.batchSetFlag(flag, ids: grid.ids) }
+        return { grid.library.batchToggleFlag(flag, ids: grid.ids) }
     }
 
     private func colorLabel(_ label: ColorLabel) -> (() -> Void)? {

@@ -14,7 +14,8 @@ import UniformTypeIdentifiers
 final class MacProjectActions {
     let library: Library
 
-    /// Click-to-number mode: each click gives the photo the next number.
+    /// Click-to-number mode (Instagram-style): a click adds the photo as the
+    /// next number or, when numbered, removes it. Outside it a click only selects.
     private(set) var isNumbering = false
     /// Photos numbered during this numbering session, for "Undo Last".
     private(set) var numberedThisSession: [String] = []
@@ -53,20 +54,42 @@ final class MacProjectActions {
         // Numbering is a click-on-thumbnails mode: it lives in the grid.
         if on { MacProjectLayout.set(.grid) }
         cancelNumberBuffer()
+        clickNumbering.reset()
         isNumbering = on
         numberedThisSession = []
         if on { library.selection.removeAll() }
     }
 
-    /// Click in numbering mode: unnumbered → next number; numbered → out of
-    /// the order, with the rest closing up.
+    /// N: unnumbered → next number; numbered → out of the order, with the
+    /// rest closing up.
     func toggleNumber(id: String) {
         guard isInProject, library.item(id: id) != nil else { return }
+        clickNumbering.reset()
         if library.togglePostOrder(id: id) {
             numberedThisSession.append(id)
         } else {
             numberedThisSession.removeAll { $0 == id }
         }
+    }
+
+    @ObservationIgnored private var clickNumbering = MacClickNumbering()
+
+    /// A mouse click on a photo (`clickCount` 2 = double-click), asked of
+    /// every click path. The ONLY place a click can change numbers, and only
+    /// in numbering mode: there it adds the photo as the next number or
+    /// removes it (the later ones move up). A double-click takes its first
+    /// click back. Returns true when the click should open the photo.
+    @discardableResult
+    func clickNumber(id: String, clickCount: Int = 1) -> Bool {
+        let outcome = clickNumbering.click(id, clickCount: clickCount,
+                                           order: library.currentPostOrder, isNumbering: isNumbering && isInProject)
+        if let order = outcome.order {
+            let old = library.currentPostOrder
+            library.setPostOrder(order)
+            numberedThisSession.removeAll { order[$0] == nil }
+            if old[id] == nil, order[id] != nil { numberedThisSession.append(id) }
+        }
+        return outcome.opensLoupe
     }
 
     // MARK: Keyboard numbering (grid, list, loupe)
@@ -133,8 +156,9 @@ final class MacProjectActions {
         if numberBuffer.isEmpty { cancelNumberBuffer() } else { scheduleNumberCommit() }
     }
 
-    /// Applies the typed number to its photo (an older holder of that number
-    /// moves later, as in Set Number…).
+    /// Applies the typed number to its photo: it is inserted at that place
+    /// (clamped to 1…N) and the photos from there on move one later, so the
+    /// order stays 1…N. Unlike Set Number… this never leaves a gap.
     func commitNumberBuffer() {
         numberCommitTask?.cancel()
         numberCommitTask = nil
@@ -142,7 +166,8 @@ final class MacProjectActions {
         guard let id = numberBufferTarget, let number = numberBuffer.value,
               library.item(id: id) != nil else { return }
         let wasNumbered = library.item(id: id)?.postOrder != nil
-        library.placePostOrder(ids: [id], startingAt: number)
+        clickNumbering.reset()
+        library.insertPostOrder(id: id, at: number)
         if !wasNumbered { numberedThisSession.append(id) }
     }
 
