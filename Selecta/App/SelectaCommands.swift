@@ -20,6 +20,7 @@ struct SelectaCommands: Commands {
     @FocusedValue(\.macLoupeActions) private var loupe
     @Environment(\.openWindow) private var openWindow
     @AppStorage(SettingsKeys.projectLayout) private var layoutRaw = MacProjectLayout.grid.rawValue
+    @AppStorage(MacLivePreviewKeys.isOn) private var livePreviewOn = false
 
     var body: some Commands {
         fileMenu
@@ -105,6 +106,9 @@ struct SelectaCommands: Commands {
                  title: project?.isNumbering == true ? "Stop Numbering" : ShortcutCatalog.numbering.title)
             item(ShortcutCatalog.postingOrder, gridProject.map { p in { p.showPostingOrder() } })
             item(ShortcutCatalog.preview, gridProject.flatMap { p in p.hasNumberedPhotos ? { p.showPreview() } : nil })
+            item(ShortcutCatalog.livePreview, gridProject.flatMap { p in
+                p.library.items.isEmpty ? nil : { livePreviewOn.toggle() }
+            }, title: livePreviewOn ? "Hide Live Preview" : "Live Preview")
             Divider()
             item(ShortcutCatalog.projectMap, projectMap)
             item(ShortcutCatalog.allProjectsMap, overview?.showAllProjectsMap)
@@ -233,6 +237,10 @@ struct SelectaCommands: Commands {
             }
             .disabled(colorLabel(.red) == nil)
             Divider()
+            item(ShortcutCatalog.toggleNumber, toggleNumber)
+            item(ShortcutCatalog.numberSelection, numberSelection)
+            item(ShortcutCatalog.moveNumber, moveNumber(-1), title: "Move Number Earlier", keys: "⌥←")
+            item(ShortcutCatalog.moveNumber, moveNumber(1), title: "Move Number Later", keys: "⌥→")
             item(ShortcutCatalog.setNumber, setNumber)
             Button("Clear Number") { run(clearNumber) }
                 .disabled(clearNumber == nil)
@@ -288,6 +296,25 @@ struct SelectaCommands: Commands {
         return { project.setNumberForSelection() }
     }
 
+    /// N: the current photo (the loupe's, else the grid / list cursor).
+    private var toggleNumber: (() -> Void)? {
+        if let toggle = loupe?.toggleNumber { return toggle }
+        guard loupe == nil, let project = gridProject, project.currentPhotoID != nil else { return nil }
+        return { project.toggleNumberAtCursor() }
+    }
+
+    private var numberSelection: (() -> Void)? {
+        guard loupe == nil, let project = gridProject, !project.library.selection.isEmpty else { return nil }
+        return { project.numberSelectionInOrder() }
+    }
+
+    private func moveNumber(_ delta: Int) -> (() -> Void)? {
+        if let loupe { return loupe.moveNumber.map { move in { move(delta) } } }
+        guard let project = gridProject, let id = project.currentPhotoID,
+              project.library.item(id: id)?.postOrder != nil else { return nil }
+        return { project.moveNumber(id: id, by: delta) }
+    }
+
     private var clearNumber: (() -> Void)? {
         if let loupe { return loupe.clearNumber }
         guard let project = gridProject, project.hasNumber(project.library.orderedSelection) else { return nil }
@@ -314,9 +341,10 @@ struct SelectaCommands: Commands {
         _ entry: ShortcutEntry,
         _ action: (() -> Void)?,
         title: String? = nil,
+        keys: String? = nil,
         fallback: Selector? = nil
     ) -> some View {
-        let label = title.map { entry.key == nil ? "\($0) (\(entry.keys))" : $0 } ?? entry.menuTitle
+        let label = title.map { entry.key == nil ? "\($0) (\(keys ?? entry.keys))" : $0 } ?? entry.menuTitle
         return Button(label) { run(action, fallback: fallback) }
             .shortcut(entry)
             .disabled(action == nil)

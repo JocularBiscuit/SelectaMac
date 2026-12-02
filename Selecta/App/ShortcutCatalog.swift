@@ -104,7 +104,7 @@ enum ShortcutCatalog {
     // MARK: Grid
     static let moveFocus = ShortcutEntry("Move", keys: "← ↑ → ↓")
     static let extendSelection = ShortcutEntry("Extend selection", keys: "⇧ + arrows")
-    static let openLoupe = ShortcutEntry("Open photo", keys: "Return / Space")
+    static let openLoupe = ShortcutEntry("Open current photo", keys: "Return / Space")
     static let selectAll = ShortcutEntry("Select All", "a")
     static let deselectAll = ShortcutEntry("Deselect All", "a", [.command, .shift])
     static let clearSelection = ShortcutEntry("Clear selection", keys: "Esc")
@@ -164,12 +164,24 @@ enum ShortcutCatalog {
     static let setNumber = ShortcutEntry("Set Number…", "n", [.command, .option])
     static let postingOrder = ShortcutEntry("Posting Order", "o", [.command, .shift])
     static let stopNumbering = ShortcutEntry("Stop numbering", keys: "Esc")
+    /// Bare keys, in grid, list and loupe, numbering mode on or off. They act
+    /// on the current photo (the keyboard cursor), see `MacCursor`.
+    static let toggleNumber = ShortcutEntry("Add / remove number", keys: "N")
+    static let numberSelection = ShortcutEntry("Number selection in click order", keys: "⇧N")
+    static let moveNumber = ShortcutEntry("Move number earlier / later", keys: "⌥← / ⌥→")
+    static let moveNumberList = ShortcutEntry("Move number earlier / later (list)", keys: "⌥↑ / ⌥↓")
+    /// Numbering mode only. Digits type a number instead of setting stars.
+    static let typeNumber = ShortcutEntry("Type a number (numbering mode)", keys: "0–9")
+    static let applyNumber = ShortcutEntry("Apply / cancel typed number", keys: "Return / Esc")
     /// ⌘Z while numbering. Shown, not bound: Edit ▸ Undo owns ⌘Z and
     /// `MacProjectActions.undo()` routes it to the last number here.
     static let undoLastNumber = ShortcutEntry("Undo last number (while numbering)", keys: "⌘Z")
 
     // MARK: Preview
     static let preview = ShortcutEntry("Preview", "p", [.command, .shift])
+    static let livePreview = ShortcutEntry("Live Preview", "p", [.command, .option])
+    static let previewMove = ShortcutEntry("Move earlier / later in preview", keys: "⌥← / ⌥→")
+    static let previewDragReorder = ShortcutEntry("Drag to reorder (grid preview)", keys: "Drag")
     static let previewStep = ShortcutEntry("Step story / page post", keys: "← / →")
     static let previewPause = ShortcutEntry("Pause story", keys: "Space")
     static let previewStory = ShortcutEntry("Story", keys: "S")
@@ -244,18 +256,20 @@ enum ShortcutCatalog {
         case .projects:
             return [newProject, shortcuts]
         case .grid:
-            return [moveFocus, extendSelection, openLoupe, selectAll, deselectAll, clearSelection,
+            return [moveFocus, extendSelection, openLoupe, toggleNumber, numberSelection, moveNumber, selectAll, deselectAll, clearSelection,
                     undo, removeFromProject, showAll, showPicks, showNotPicks, showRejects,
                     largerThumbnails, smallerThumbnails, pinchThumbnails, copyOriginals, dragOut]
         case .list:
-            return [asGrid, asList, gridListKeys, listMove, listExtend, openLoupe, listSort, copyOriginals, dragOut]
+            return [asGrid, asList, gridListKeys, listMove, listExtend, openLoupe, toggleNumber, numberSelection, moveNumber, moveNumberList, listSort, copyOriginals, dragOut]
         case .photo:
             return [rate, pick, reject, unflag, colorLabel, nextPhoto, previousPhoto,
+                    toggleNumber, moveNumber,
                     info, details, zoom, filmstrip, histogram, loupeRemove, closeLoupe, copyOriginals]
         case .numbering:
-            return [numbering, setNumber, postingOrder, undoLastNumber, stopNumbering]
+            return [numbering, typeNumber, applyNumber, toggleNumber, numberSelection, moveNumber, moveNumberList,
+                    setNumber, postingOrder, undoLastNumber, stopNumbering]
         case .preview:
-            return [preview, previewStory, previewPost, previewGrid, previewStep, previewPause, closeSheet]
+            return [preview, livePreview, previewMove, previewDragReorder, previewStory, previewPost, previewGrid, previewStep, previewPause, closeSheet]
         case .maps:
             return [projectMap, allProjectsMap, closeSheet]
         }

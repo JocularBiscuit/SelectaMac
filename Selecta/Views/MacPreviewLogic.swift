@@ -10,6 +10,13 @@ enum MacPreviewLogic {
         return orderedSelection.last { numbered.contains($0) }
     }
 
+    /// The photo the preview starts at: the current photo (keyboard cursor)
+    /// when it is numbered, else nil (→ start at 1).
+    static func startID(cursor: String?, numberedIDs: [String]) -> String? {
+        guard let cursor, numberedIDs.contains(cursor) else { return nil }
+        return cursor
+    }
+
     /// Index in `ids` to show first; 0 when `id` is nil or not numbered.
     static func startIndex(ids: [String], currentID: String?) -> Int {
         guard let currentID, let index = ids.firstIndex(of: currentID) else { return 0 }

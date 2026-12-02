@@ -24,8 +24,12 @@ struct MacListView: View {
     var onOpenLoupe: (_ id: String, _ order: [String]) -> Void
 
     @FocusState private var isFocused: Bool
-    /// The row the keyboard is on (shown in the preview).
-    @State private var focusedID: String?
+    /// The row the keyboard is on: the current photo, `library.cursorID`,
+    /// shared with the grid and the loupe.
+    private var focusedID: String? {
+        get { library.cursorID }
+        nonmutating set { library.cursorID = newValue }
+    }
     /// Anchor for ⇧-click / ⇧-arrow ranges.
     @State private var anchorID: String?
     /// Sort by a column the Library can't sort by (nil = Library's sort).
@@ -81,8 +85,8 @@ struct MacListView: View {
                 actions: actions,
                 count: rows.count,
                 hint: localSort == nil && actions.canReorderByDrag
-                    ? "Drag rows to renumber · ⌥-drag to copy out · ⌘C copy · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
-                    : "⌥-drag to copy out · ⌘C copy · Arrows move · ⇧/⌘-click for more · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    ? "Drag rows to renumber · N number · ⌥-drag to copy out · ⌘C copy · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    : "⌥-drag to copy out · ⌘C copy · Arrows move · ⇧/⌘-click for more · N number · 0–5 rate · P pick · X reject · Return to view · G grid"
             )
         }
         .animation(nil, value: library.selection)
@@ -476,13 +480,23 @@ struct MacListView: View {
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         let rows = self.rows
+        // Keyboard numbering: N, ⇧N and ⌥←/→/↑/↓ (the list has no numbering
+        // mode, so no typed digits here).
+        if let numberKey = MacNumberKeys.action(
+            key: press.key, characters: press.characters, modifiers: press.modifiers,
+            isNumbering: false, isList: true),
+           handleNumberKey(numberKey, rows: rows) {
+            return .handled
+        }
         switch press.key {
         case .upArrow, .downArrow, .leftArrow, .rightArrow:
             // ←/→ step through the rows like ↑/↓, so the preview changes.
             move(key: press.key, shift: press.modifiers.contains(.shift), rows: rows)
             return .handled
         case .return, .space:
-            guard let id = previewItem(in: rows)?.id ?? keyboardID(in: rows) else { return .ignored }
+            // Always the current photo (the keyboard row), never the first
+            // selected row or the shift-click anchor.
+            guard let id = keyboardID(in: rows) else { return .ignored }
             onOpenLoupe(id, rows.map(\.id))
             return .handled
         case .escape:
@@ -515,10 +529,29 @@ struct MacListView: View {
         return .ignored
     }
 
-    /// The keyboard row if it is still listed, else the first row.
+    /// The current photo among the rows: the cursor if it is still listed,
+    /// else the last selected row, else the first row.
     private func keyboardID(in rows: [CardItem]) -> String? {
-        if let focusedID, rows.contains(where: { $0.id == focusedID }) { return focusedID }
-        return rows.first?.id
+        MacCursor.current(cursor: focusedID, in: rows.map(\.id), selection: library.orderedSelection)
+    }
+
+    /// Runs a numbering key on the current row. False = nothing to act on.
+    private func handleNumberKey(_ key: MacNumberKeyAction, rows: [CardItem]) -> Bool {
+        guard actions.isInProject else { return false }
+        switch key {
+        case .toggleCurrent:
+            guard let id = keyboardID(in: rows) else { return false }
+            actions.toggleNumber(id: id)
+        case .numberSelection:
+            guard !library.selection.isEmpty else { return false }
+            actions.numberSelectionInOrder()
+        case .move(let delta):
+            guard let id = keyboardID(in: rows) else { return false }
+            actions.moveNumber(id: id, by: delta)
+        case .digit:
+            return false
+        }
+        return true
     }
 
     /// ↑/↓ (and ←/→): with nothing selected the first press selects the

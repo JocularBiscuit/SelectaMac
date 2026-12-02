@@ -17,12 +17,15 @@ struct MacLoupeView: View {
     /// a photo is removed from the project here.
     @State private var itemIDs: [String]
     @State private var currentID: String
+    /// The photo the loupe opened on, to tell on close whether it moved.
+    private let openedID: String
     var onClose: () -> Void
 
     init(library: Library, itemIDs: [String], currentID: String, onClose: @escaping () -> Void) {
         self.library = library
         _itemIDs = State(initialValue: itemIDs)
         _currentID = State(initialValue: currentID)
+        openedID = currentID
         self.onClose = onClose
     }
 
@@ -161,6 +164,10 @@ struct MacLoupeView: View {
             guard MacKeyNavigation.accepts(press.key, phase: press.phase) else { return .ignored }
             return handleKey(press)
         }
+        // The loupe's photo is the current photo (cursor) everywhere, so the
+        // grid / list is on it when the loupe closes.
+        .onAppear { library.cursorID = currentID }
+        .onChange(of: currentID) { _, id in library.cursorID = id }
         .task(id: currentID) { await loadCurrent() }
         .task(id: currentID) { await loadMetadata() }
         .task(id: zoom > 1.001) { await upgradeToFull() }
@@ -292,7 +299,7 @@ struct MacLoupeView: View {
 
     private var topBar: some View {
         HStack(spacing: 6) {
-            barButton("xmark", help: "Close (Esc)") { onClose() }
+            barButton("xmark", help: "Close (Esc)") { close() }
                 .shortcutHint(ShortcutCatalog.closeLoupe, alignment: .bottom)
 
             // No title text up here: name, date and position live in the
@@ -779,7 +786,27 @@ struct MacLoupeView: View {
         if zoom > 1 { zoomToFit() } else { zoom100() }
     }
 
-    func close() { onClose() }
+    func close() {
+        // Leaving on another photo than the one opened: a single selection
+        // follows it (a larger one is kept).
+        if currentID != openedID, library.selection.count <= 1, library.item(id: currentID) != nil {
+            library.selection = [currentID]
+        }
+        library.cursorID = currentID
+        onClose()
+    }
+
+    /// N: the photo gets the next number, or loses its number.
+    func toggleNumber() {
+        guard inProject, currentItem != nil else { return }
+        library.togglePostOrder(id: currentID)
+    }
+
+    /// ⌥← / ⌥→: the numbered photo moves one place earlier / later.
+    func moveNumber(by delta: Int) {
+        guard inProject else { return }
+        library.movePostOrder(id: currentID, by: delta)
+    }
 
     func openProjectMap() {
         guard inProject else { return }
@@ -812,6 +839,8 @@ struct MacLoupeView: View {
             setLabel: { setLabel($0) },
             setNumber: inProject && hasItem ? { setNumber() } : nil,
             clearNumber: inProject && currentItem?.postOrder != nil ? { clearNumber() } : nil,
+            toggleNumber: inProject && hasItem ? { toggleNumber() } : nil,
+            moveNumber: inProject && currentItem?.postOrder != nil ? { moveNumber(by: $0) } : nil,
             toggleInfo: { toggleInfo() },
             toggleDetails: hasItem ? { toggleDetails() } : nil,
             toggleZoom: isVideo || image == nil ? nil : { toggleZoom() },
@@ -910,10 +939,20 @@ struct MacLoupeView: View {
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         // Leave ⌘/⌃/⌥ combinations to menu commands.
+        if let numberKey = MacNumberKeys.action(
+            key: press.key, characters: press.characters, modifiers: press.modifiers,
+            isNumbering: false, isList: false), inProject {
+            switch numberKey {
+            case .toggleCurrent: toggleNumber()
+            case .move(let delta): moveNumber(by: delta)
+            case .numberSelection, .digit: return .ignored
+            }
+            return .handled
+        }
         if !press.modifiers.intersection([.command, .control, .option]).isEmpty { return .ignored }
         switch press.key {
         case .escape:
-            if showDetails { showDetails = false } else { onClose() }
+            if showDetails { showDetails = false } else { close() }
             return .handled
         case .leftArrow:
             previousPhoto()
@@ -1111,6 +1150,8 @@ struct MacLoupeActions {
     var setLabel: (ColorLabel) -> Void
     var setNumber: (() -> Void)?
     var clearNumber: (() -> Void)?
+    var toggleNumber: (() -> Void)?
+    var moveNumber: ((Int) -> Void)?
     var toggleInfo: () -> Void
     var toggleDetails: (() -> Void)?
     var toggleZoom: (() -> Void)?

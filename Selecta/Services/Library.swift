@@ -110,6 +110,9 @@ final class Library {
     /// watching its changes — no call site that edits the Set needs to know.
     /// Used to number photos in posting order.
     @ObservationIgnored private(set) var selectionOrder: [String] = []
+    /// The "current photo": where the keyboard is in the grid, the list and
+    /// the loupe (see `MacCursor`). Not necessarily selected.
+    var cursorID: String?
 
     private var indexByID: [String: Int] = [:]
     private var undoStack: [UndoEntry] = []
@@ -488,6 +491,41 @@ final class Library {
         var order = project.postOrder
         order[id] = (order.values.max() ?? 0) + 1
         commitPostOrder(order, to: project)
+    }
+
+    /// Give every photo of `ids` that has no number yet the next numbers, in
+    /// the given order (click order). Numbered photos keep theirs. Returns
+    /// the ids that were numbered.
+    @discardableResult
+    func appendPostOrder(ids: [String]) -> [String] {
+        guard let project = openedProject else { return [] }
+        let fresh = ids.filter { project.postOrder[$0] == nil }
+        guard let order = MacPostOrderEdit.appending(ids, to: project.postOrder) else { return [] }
+        commitPostOrder(order, to: project)
+        return fresh
+    }
+
+    /// N on the keyboard: numbered → out with the gap closed, unnumbered →
+    /// the next number. Returns true when the photo is now numbered.
+    @discardableResult
+    func togglePostOrder(id: String) -> Bool {
+        guard let project = openedProject else { return false }
+        if project.postOrder[id] != nil {
+            removePostOrderClosingGap(id: id)
+            return false
+        }
+        appendPostOrder(id: id)
+        return true
+    }
+
+    /// ⌥← / ⌥→: one place earlier (`delta` < 0) or later (> 0) in the
+    /// posting order. False when the photo has no number or is at the end.
+    @discardableResult
+    func movePostOrder(id: String, by delta: Int) -> Bool {
+        guard let project = openedProject,
+              let order = MacPostOrderEdit.moving(id, by: delta, in: project.postOrder) else { return false }
+        commitPostOrder(order, to: project)
+        return true
     }
 
     /// Take a photo out of the order and close the gap it leaves: everything

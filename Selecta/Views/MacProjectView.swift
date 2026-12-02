@@ -168,7 +168,7 @@ struct MacProjectView: View {
         }
         .addsFiles(to: project, in: library)
         .navigationTitle(project.name)
-        // Five fixed items, so nothing overflows at the minimum window width
+        // Six fixed items, so nothing overflows at the minimum window width
         // and nothing moves: items only ever enable/disable, never appear.
         // Rarer actions (map, preview) sit in the "More" menu; all of them
         // are also in the menu bar.
@@ -232,15 +232,17 @@ struct MacProjectView: View {
             }
             ToolbarItem {
                 // Always present (fixed slot); the filled icon shows it is on.
-                // ⌥⌘P is bound here, so it works from the grid and the list.
+                // ⌥⌘P is bound by the View menu, so it works from the grid and the list.
                 Button {
                     showLivePreview.toggle()
                 } label: {
                     Label("Live Preview", systemImage: "sidebar.right")
                         .symbolVariant(showLivePreview ? .fill : .none)
                 }
-                .keyboardShortcut("p", modifiers: [.command, .option])
+                // No .keyboardShortcut: View ▸ Live Preview binds ⌥⌘P, so
+                // the key fires once.
                 .help("Live Preview beside the photos (⌥⌘P)")
+                .shortcutHint(ShortcutCatalog.livePreview, alignment: .bottom)
                 .disabled(!canShowLivePreview)
             }
             ToolbarItem {
@@ -267,7 +269,7 @@ struct MacProjectView: View {
             MacPostPreviewView(
                 title: project.name,
                 library: library,
-                startID: MacPreviewLogic.startID(orderedSelection: library.orderedSelection,
+                startID: MacPreviewLogic.startID(cursor: actions.currentPhotoID,
                                                  numberedIDs: library.numberedItems.map(\.id))
             )
         }

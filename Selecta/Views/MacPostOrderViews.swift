@@ -52,6 +52,7 @@ final class MacProjectActions {
         guard !on || isInProject else { return }
         // Numbering is a click-on-thumbnails mode: it lives in the grid.
         if on { MacProjectLayout.set(.grid) }
+        cancelNumberBuffer()
         isNumbering = on
         numberedThisSession = []
         if on { library.selection.removeAll() }
@@ -60,13 +61,106 @@ final class MacProjectActions {
     /// Click in numbering mode: unnumbered → next number; numbered → out of
     /// the order, with the rest closing up.
     func toggleNumber(id: String) {
-        guard let item = library.item(id: id) else { return }
-        if item.postOrder != nil {
-            library.removePostOrderClosingGap(id: id)
-            numberedThisSession.removeAll { $0 == id }
-        } else {
-            library.appendPostOrder(id: id)
+        guard isInProject, library.item(id: id) != nil else { return }
+        if library.togglePostOrder(id: id) {
             numberedThisSession.append(id)
+        } else {
+            numberedThisSession.removeAll { $0 == id }
+        }
+    }
+
+    // MARK: Keyboard numbering (grid, list, loupe)
+
+    /// The current photo (`MacCursor`) among the shown photos, nil when none.
+    var currentPhotoID: String? {
+        MacCursor.current(cursor: library.cursorID, in: library.filteredItems.map(\.id),
+                          selection: library.orderedSelection)
+    }
+
+    /// N: the current photo gets the next number, or loses its number.
+    func toggleNumberAtCursor() {
+        commitNumberBuffer()
+        if let id = currentPhotoID { toggleNumber(id: id) }
+    }
+
+    /// ⇧N: the selection gets the next numbers in click order; photos that
+    /// already have a number keep it.
+    func numberSelectionInOrder() {
+        guard isInProject else { return }
+        commitNumberBuffer()
+        numberedThisSession += library.appendPostOrder(ids: library.orderedSelection)
+    }
+
+    /// ⌥← / ⌥→: the numbered current photo moves one place earlier (-1) or
+    /// later (+1); the others shift. The cursor and selection stay on it.
+    func moveNumber(id: String, by delta: Int) {
+        guard isInProject else { return }
+        commitNumberBuffer()
+        library.movePostOrder(id: id, by: delta)
+    }
+
+    func moveNumberAtCursor(by delta: Int) {
+        if let id = currentPhotoID { moveNumber(id: id, by: delta) }
+    }
+
+    // Typed number (numbering mode only): digits build `numberBuffer` for the
+    // current photo, Return applies, Esc cancels, a pause applies it too.
+
+    private(set) var numberBuffer = MacNumberBuffer()
+    /// The photo the typed number is for (the overlay shows near it).
+    private(set) var numberBufferTarget: String?
+    /// Pause before a typed number applies itself (tests shorten it).
+    var numberAutoCommitDelay: TimeInterval = MacNumberBuffer.autoCommitDelay
+    @ObservationIgnored private var numberCommitTask: Task<Void, Never>?
+
+    var hasNumberBuffer: Bool { !numberBuffer.isEmpty }
+
+    /// A digit key in numbering mode, for the photo `target`.
+    func typeNumberDigit(_ digit: Character, target: String) {
+        // Only the views call this, and only in numbering mode (see
+        // `MacNumberKeys`).
+        guard isInProject else { return }
+        // A different photo than the one being typed for: finish that first.
+        if let current = numberBufferTarget, current != target { commitNumberBuffer() }
+        numberBufferTarget = target
+        numberBuffer.append(digit)
+        if numberBuffer.isEmpty { numberBufferTarget = nil }
+        scheduleNumberCommit()
+    }
+
+    func backspaceNumberBuffer() {
+        numberBuffer.backspace()
+        if numberBuffer.isEmpty { cancelNumberBuffer() } else { scheduleNumberCommit() }
+    }
+
+    /// Applies the typed number to its photo (an older holder of that number
+    /// moves later, as in Set Number…).
+    func commitNumberBuffer() {
+        numberCommitTask?.cancel()
+        numberCommitTask = nil
+        defer { numberBuffer.clear(); numberBufferTarget = nil }
+        guard let id = numberBufferTarget, let number = numberBuffer.value,
+              library.item(id: id) != nil else { return }
+        let wasNumbered = library.item(id: id)?.postOrder != nil
+        library.placePostOrder(ids: [id], startingAt: number)
+        if !wasNumbered { numberedThisSession.append(id) }
+    }
+
+    func cancelNumberBuffer() {
+        numberCommitTask?.cancel()
+        numberCommitTask = nil
+        numberBuffer.clear()
+        numberBufferTarget = nil
+    }
+
+    private func scheduleNumberCommit() {
+        numberCommitTask?.cancel()
+        guard !numberBuffer.isEmpty else { return }
+        let delay = numberAutoCommitDelay
+        numberCommitTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.commitNumberBuffer()
         }
     }
 
@@ -389,7 +483,12 @@ struct MacPostingOrderSheet: View {
         .frame(minWidth: 640, idealWidth: 760, minHeight: 560, idealHeight: 720)
         .background(Theme.surface)
         .sheet(isPresented: $showPreview) {
-            MacPostPreviewView(title: library.openedProject?.name ?? "Preview", items: library.numberedItems)
+            MacPostPreviewView(
+                title: library.openedProject?.name ?? "Preview",
+                library: library,
+                startID: MacPreviewLogic.startID(cursor: actions.currentPhotoID,
+                                                 numberedIDs: library.numberedItems.map(\.id))
+            )
         }
         .confirmationDialog("Remove all numbers in this project?", isPresented: $confirmClear) {
             Button("Clear All Numbers", role: .destructive) { actions.clearAllNumbers() }

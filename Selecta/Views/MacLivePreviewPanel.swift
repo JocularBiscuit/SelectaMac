@@ -38,10 +38,9 @@ struct MacLivePreviewPanel: View {
                               currentID: $currentID, compact: true)
         }
         .preferredColorScheme(.dark)
-        // Follow the photo clicked in the project (if it is numbered).
-        .onChange(of: library.orderedSelection) { _, selection in
-            if let id = MacPreviewLogic.startID(orderedSelection: selection,
-                                                numberedIDs: library.numberedItems.map(\.id)) {
+        // Follow the current photo (keyboard cursor, if it is numbered).
+        .onChange(of: library.cursorID) { _, cursor in
+            if let id = MacPreviewLogic.startID(cursor: cursor, numberedIDs: library.numberedItems.map(\.id)) {
                 currentID = id
             }
         }

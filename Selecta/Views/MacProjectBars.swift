@@ -210,9 +210,10 @@ struct MacProjectFooter: View {
                 Text("Click photos in posting order")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text(verbatim: "Next: \(library.nextFreePostOrder) · click again to remove")
+                Text(verbatim: "Next: \(library.nextFreePostOrder) · Type a number · N add/remove · ⌥←/→ move")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 8)
             Button {

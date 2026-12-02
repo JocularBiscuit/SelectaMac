@@ -17,7 +17,12 @@ struct MacGridView: View {
     var onOpenLoupe: (String) -> Void
 
     @FocusState private var isFocused: Bool
-    @State private var focusedIndex: Int = 0
+    /// The current photo's position: `library.cursorID`, shared with the
+    /// list and the loupe (a photo, not an index, so it survives re-sorting).
+    private var focusedIndex: Int {
+        get { library.cursorID.flatMap { id in items.firstIndex { $0.id == id } } ?? 0 }
+        nonmutating set { if items.indices.contains(newValue) { library.cursorID = items[newValue].id } }
+    }
     /// Anchor for ⇧-click / ⇧-arrow ranges: the last clicked photo or the
     /// photo the last drag ended on.
     @State private var anchorID: String?
@@ -72,7 +77,11 @@ struct MacGridView: View {
             .focused($isFocused)
             .copiesOriginals { copyItems }
             .copyOutBadge()
-            .onAppear { if autofocus { MacContentFocus.claim($isFocused) } }
+            .onAppear {
+                library.cursorID = MacCursor.current(cursor: library.cursorID, in: items.map(\.id),
+                                                     selection: library.orderedSelection)
+                if autofocus { MacContentFocus.claim($isFocused) }
+            }
             .onChange(of: focusRequest) { _, _ in MacContentFocus.claim($isFocused) }
             // One consolidated handler (rather than several stacked
             // `.onKeyPress` modifiers with less certain interaction) —
@@ -81,12 +90,40 @@ struct MacGridView: View {
             // key's repeats, everything else only the first press.
             .onKeyPress(phases: MacKeyNavigation.phases) { press in
                 guard MacKeyNavigation.accepts(press.key, phase: press.phase) else { return .ignored }
+                // Keyboard numbering: N, ⇧N, ⌥←/→ and (numbering mode) digits.
+                if press.phase != .repeat || MacKeyNavigation.isArrow(press.key),
+                   let numberKey = MacNumberKeys.action(
+                    key: press.key, characters: press.characters, modifiers: press.modifiers,
+                    isNumbering: actions.isNumbering, isList: false),
+                   handleNumberKey(numberKey) {
+                    return .handled
+                }
+                // A typed number being built: Return applies, Esc cancels,
+                // ⌫ edits.
+                if actions.hasNumberBuffer {
+                    switch press.key {
+                    case .return:
+                        actions.commitNumberBuffer()
+                        return .handled
+                    case .escape:
+                        actions.cancelNumberBuffer()
+                        return .handled
+                    case .delete:
+                        actions.backspaceNumberBuffer()
+                        return .handled
+                    default: break
+                    }
+                }
                 switch press.key {
                 case .leftArrow, .rightArrow, .upArrow, .downArrow:
+                    actions.commitNumberBuffer()
                     handleArrow(press.key, shift: press.modifiers.contains(.shift))
                     return .handled
                 case .return, .space:
-                    guard let id = currentSelectionAnchorID() else { return .ignored }
+                    // Always the current photo (the cursor), never the
+                    // first selected one or the shift-click anchor.
+                    guard let id = currentID() else { return .ignored }
+                    actions.commitNumberBuffer()
                     onOpenLoupe(id)
                     return .handled
                 case .escape:
@@ -103,7 +140,7 @@ struct MacGridView: View {
                     // ⌘⌫ = Remove from Project (asks first), like Finder's
                     // "Move to Trash" but only the project forgets them.
                     guard press.modifiers.contains(.command), library.openedProject != nil else { return .ignored }
-                    let ids = library.selection.isEmpty ? currentSelectionAnchorID().map { Set([$0]) } ?? [] : library.selection
+                    let ids = library.selection.isEmpty ? currentID().map { Set([$0]) } ?? [] : library.selection
                     actions.requestRemove(ids: ids)
                     return .handled
                 default: break
@@ -131,8 +168,8 @@ struct MacGridView: View {
                 actions: actions,
                 count: items.count,
                 hint: actions.canReorderByDrag
-                    ? "Drag photos to renumber · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
-                    : "Click to select · drag across for more · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
+                    ? "Drag photos to renumber · N number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
+                    : "Click to select · drag across for more · N number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
             )
         }
         .animation(nil, value: actions.isNumbering)
@@ -144,13 +181,14 @@ struct MacGridView: View {
     private func cell(_ item: CardItem, index: Int) -> some View {
         MacThumbCell(
             item: item,
-            isFocused: index == focusedIndex,
+            isFocused: library.cursorID.map { $0 == item.id } ?? (index == 0),
             isSelected: library.selection.contains(item.id),
             showCheckbox: !actions.isNumbering,
             showFilename: showFilenames,
             maxPixel: metrics.thumbnailPixels,
             onNeedsRawCheck: { library.checkRawFlagIfNeeded(itemID: $0) }
         )
+        .overlay { numberEntryBadge(for: item) }
         .id(item.id)
         .contextMenu { contextMenu(for: item) }
         // Clicks are handled by the grid's `pointerGesture`, not here.
@@ -276,6 +314,7 @@ struct MacGridView: View {
 
     private func beginPress(at index: Int) {
         isFocused = true
+        actions.commitNumberBuffer()
         focusedIndex = index
         if actions.isNumbering {
             pointerPress = .numbering(start: index)
@@ -347,15 +386,54 @@ struct MacGridView: View {
     /// What ⌘C copies: the selection in display order, else the focused photo.
     private var copyItems: [CardItem] {
         if library.selection.isEmpty {
-            return currentSelectionAnchorID().flatMap { library.item(id: $0) }.map { [$0] } ?? []
+            return currentID().flatMap { library.item(id: $0) }.map { [$0] } ?? []
         }
         return items.filter { library.selection.contains($0.id) }
     }
 
-    private func currentSelectionAnchorID() -> String? {
-        if let anchorID, items.contains(where: { $0.id == anchorID }) { return anchorID }
-        guard items.indices.contains(focusedIndex) else { return nil }
-        return items[focusedIndex].id
+    /// The current photo (the keyboard cursor): what Space / Return open
+    /// and what N numbers.
+    private func currentID() -> String? {
+        MacCursor.current(cursor: library.cursorID, in: items.map(\.id), selection: library.orderedSelection)
+    }
+
+    /// Runs a numbering key on the current photo. False = not handled here
+    /// (nothing to act on), so the key falls through.
+    private func handleNumberKey(_ key: MacNumberKeyAction) -> Bool {
+        switch key {
+        case .toggleCurrent:
+            guard actions.isInProject, let id = currentID() else { return false }
+            actions.commitNumberBuffer()
+            actions.toggleNumber(id: id)
+        case .numberSelection:
+            guard actions.isInProject, !library.selection.isEmpty else { return false }
+            actions.numberSelectionInOrder()
+        case .move(let delta):
+            guard actions.isInProject, let id = currentID() else { return false }
+            actions.moveNumber(id: id, by: delta)
+        case .digit(let digit):
+            guard let id = currentID() else { return false }
+            actions.typeNumberDigit(digit, target: id)
+        }
+        return true
+    }
+
+    /// "Number: 12" while a number is being typed for this photo.
+    @ViewBuilder
+    private func numberEntryBadge(for item: CardItem) -> some View {
+        if actions.numberBufferTarget == item.id, actions.hasNumberBuffer {
+            Text(actions.numberBuffer.display)
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.black.opacity(0.75), in: Capsule())
+                .overlay(Capsule().stroke(Theme.accent, lineWidth: 1))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(6)
+                .allowsHitTesting(false)
+        }
     }
 
     private func handleArrow(_ key: KeyEquivalent, shift: Bool) {
@@ -382,7 +460,7 @@ struct MacGridView: View {
         if actions.isNumbering {
             ids = items.indices.contains(focusedIndex) ? [items[focusedIndex].id] : []
         } else {
-            ids = library.selection.isEmpty ? currentSelectionAnchorID().map { Set([$0]) } ?? [] : library.selection
+            ids = library.selection.isEmpty ? currentID().map { Set([$0]) } ?? [] : library.selection
         }
         key.apply(to: ids, in: library)
     }
