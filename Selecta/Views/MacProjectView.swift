@@ -51,6 +51,9 @@ struct MacProjectView: View {
         _contentAutofocus = State(initialValue: claimsFocusOnOpen)
     }
 
+    /// Live preview panel beside the photos (⌥⌘P).
+    @AppStorage(MacLivePreviewKeys.isOn) private var showLivePreview = false
+
     @State private var showFolderImporter = false
     @State private var showAlbumBrowser = false
     /// "Add Photos to …" chooser: Photos Library or Folder / SD Card.
@@ -106,6 +109,8 @@ struct MacProjectView: View {
 
     private var projectBody: some View {
         ZStack {
+            MacLivePreviewSplit(title: project.name, library: library,
+                                isOn: showLivePreview && canShowLivePreview) {
             Group {
                 if library.isLoading {
                     ProgressView("Opening project…")
@@ -139,6 +144,7 @@ struct MacProjectView: View {
                     }
                     .background(MacThumbnailZoomKeyMonitor(isEnabled: loupeItemID == nil))
                 }
+            }
             }
             if let loupeItemID {
                 MacLoupeView(
@@ -225,6 +231,19 @@ struct MacProjectView: View {
                 .disabled(library.isSelectingFromGallery || library.items.isEmpty)
             }
             ToolbarItem {
+                // Always present (fixed slot); the filled icon shows it is on.
+                // ⌥⌘P is bound here, so it works from the grid and the list.
+                Button {
+                    showLivePreview.toggle()
+                } label: {
+                    Label("Live Preview", systemImage: "sidebar.right")
+                        .symbolVariant(showLivePreview ? .fill : .none)
+                }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+                .help("Live Preview beside the photos (⌥⌘P)")
+                .disabled(!canShowLivePreview)
+            }
+            ToolbarItem {
                 Menu {
                     Button("Project Map") { openProjectMap() }
                     Button("Preview Posts") { showPreview() }
@@ -245,7 +264,12 @@ struct MacProjectView: View {
             }
         }
         .sheet(isPresented: $actions.isShowingPreview) {
-            MacPostPreviewView(title: project.name, items: library.numberedItems)
+            MacPostPreviewView(
+                title: project.name,
+                library: library,
+                startID: MacPreviewLogic.startID(orderedSelection: library.orderedSelection,
+                                                 numberedIDs: library.numberedItems.map(\.id))
+            )
         }
         .alert(actions.removeTitle, isPresented: $actions.isConfirmingRemove) {
             Button("Remove", role: .destructive) { actions.confirmRemove() }
@@ -355,6 +379,11 @@ struct MacProjectView: View {
         } message: {
             Text(library.loadError ?? "")
         }
+    }
+
+    /// The panel needs photos in the project, not the gallery picker.
+    private var canShowLivePreview: Bool {
+        !library.isLoading && !library.isSelectingFromGallery && !library.items.isEmpty
     }
 
     /// True while any sheet, alert, dialog or panel of this project is up

@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Rehearse a posting order the way people will see it: as a story you
 /// click through, a carousel post you page, or the profile grid after
-/// posting one by one. Purely a preview, nothing is posted or changed.
+/// posting one by one. Opens at the photo you were on in the grid, and
+/// ⌥←/⌥→ (or a drag in the grid) moves a photo in the posting order.
 struct MacPostPreviewView: View {
     enum Mode: String, CaseIterable, Identifiable {
         case story = "Story"
@@ -12,38 +13,42 @@ struct MacPostPreviewView: View {
     }
 
     let title: String
-    let items: [CardItem]
+    /// Live source (reordering writes through it); nil for a fixed list.
+    let library: Library?
+    private let fixedItems: [CardItem]
     @State var mode: Mode = .story
+    @State private var currentID: String?
 
     @Environment(\.dismiss) private var dismiss
-    /// Holds focus when the shown mode has no focusable view of its own
-    /// (the grid), so S / P / G still switch modes.
-    @FocusState private var containerFocused: Bool
+
+    /// Live preview that can reorder, starting at `startID` (nil → 1).
+    init(title: String, library: Library, startID: String? = nil) {
+        self.title = title
+        self.library = library
+        self.fixedItems = []
+        _currentID = State(initialValue: startID)
+    }
+
+    /// Fixed list, no reordering.
+    init(title: String, items: [CardItem]) {
+        self.title = title
+        self.library = nil
+        self.fixedItems = items
+        _currentID = State(initialValue: nil)
+    }
+
+    private var items: [CardItem] { library?.numberedItems ?? fixedItems }
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                Color.black
-                if items.isEmpty {
-                    Text("No numbered photos")
-                        .foregroundStyle(Theme.textSecondary)
-                } else {
-                    switch mode {
-                    case .story: MacStoryPreview(title: title, items: items)
-                    case .post: MacCarouselPostPreview(title: title, items: items)
-                    case .grid: MacProfileGridPreview(title: title, items: items)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            MacPreviewContent(title: title, library: library, fixedItems: fixedItems,
+                              mode: mode, currentID: $currentID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             bottomBar
         }
         .focusable()
         .focusEffectDisabled()
-        .focused($containerFocused)
-        .onAppear { if mode == .grid { containerFocused = true } }
-        .onChange(of: mode) { _, mode in if mode == .grid { containerFocused = true } }
-        // The story and post views handle ←/→/Space first and pass
+        // The story, post and grid views handle their keys first and pass
         // everything else up to here.
         .onKeyPress(phases: .down) { press in
             guard press.modifiers.isEmpty,
@@ -54,7 +59,7 @@ struct MacPostPreviewView: View {
             mode = next
             return .handled
         }
-        .frame(minWidth: 620, idealWidth: 720, minHeight: 680, idealHeight: 820)
+        .frame(minWidth: 680, idealWidth: 760, minHeight: 680, idealHeight: 820)
         .background(Color.black)
         .preferredColorScheme(.dark)
     }
@@ -77,10 +82,13 @@ struct MacPostPreviewView: View {
                 }
             }
             Spacer()
+            // Fixed height so a longer hint never moves the buttons.
             Text(hint)
                 .font(.caption)
                 .foregroundStyle(Theme.textTertiary)
-                .lineLimit(1)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+                .frame(height: 30)
             Button("Done") { dismiss() }
                 .keyboardShortcut(.defaultAction)
                 .shortcutHint(ShortcutCatalog.closeSheet, alignment: .top)
@@ -93,23 +101,92 @@ struct MacPostPreviewView: View {
     }
 
     private var hint: String {
+        let move = library == nil ? "" : " · ⌥←/⌥→ move earlier/later"
         switch mode {
-        case .story: return "Click right/left or ←/→ to step · Space pauses · S / P / G switch"
-        case .post: return "←/→ to page · S / P / G switch"
-        case .grid: return "Last posted shows top-left · S / P / G switch"
+        case .story: return "←/→ step · Space pauses\(move) · S / P / G switch"
+        case .post: return "←/→ page\(move) · S / P / G switch"
+        case .grid:
+            return library == nil
+                ? "Last posted shows top-left · S / P / G switch"
+                : "Last posted shows top-left · ←/→ select\(move) · drag to reorder"
         }
+    }
+}
+
+// MARK: - Content shared by the sheet and the live panel
+
+/// The three previews of the numbered photos, with reordering wired to the
+/// library. The sheet and the side panel both show this.
+struct MacPreviewContent: View {
+    let title: String
+    let library: Library?
+    var fixedItems: [CardItem] = []
+    let mode: MacPostPreviewView.Mode
+    @Binding var currentID: String?
+    /// Panel: smaller chrome, stories don't autoplay, nothing grabs focus.
+    var compact = false
+
+    private var items: [CardItem] { library?.numberedItems ?? fixedItems }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if items.isEmpty {
+                Text(compact ? "Number photos to see them here" : "No numbered photos")
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding()
+            } else {
+                switch mode {
+                case .story:
+                    MacStoryPreview(title: title, items: items, currentID: $currentID,
+                                    compact: compact, onMove: move)
+                case .post:
+                    MacCarouselPostPreview(title: title, items: items, currentID: $currentID,
+                                           compact: compact, onMove: move)
+                case .grid:
+                    MacProfileGridPreview(title: title, items: items, currentID: $currentID,
+                                          compact: compact, onMove: move, onMoveTo: moveTo)
+                }
+            }
+        }
+    }
+
+    /// Moves a photo one place earlier (-1) or later (+1); the view stays on it.
+    private func move(_ id: String, _ delta: Int) {
+        guard let library,
+              let sequence = MacPreviewLogic.moved(items.map(\.id), id: id, by: delta) else { return }
+        library.setPostOrderSequence(sequence)
+    }
+
+    /// Moves a photo to the place of the tile it was dropped on.
+    private func moveTo(_ id: String, _ index: Int) {
+        guard let library,
+              let sequence = MacPreviewLogic.moved(items.map(\.id), id: id, to: index) else { return }
+        library.setPostOrderSequence(sequence)
     }
 }
 
 // MARK: - Shared image loading
 
-/// Large preview image for one item (decoded off the main thread, cached
-/// by ThumbnailStore). Videos show their poster frame.
+/// Large preview image for one item. Shows the cached sharp image at once
+/// when there is one; otherwise a thumbnail first, then the sharp image from
+/// the preview cache (or the original). Videos show their poster frame.
 private struct MacPreviewImage: View {
     let item: CardItem
     var contentMode: ContentMode = .fit
-    var maxPixel: CGFloat = 1600
+    var maxPixel: Int = 1600
+    /// Grid tiles are small: thumbnails are enough there.
+    var thumbnailOnly = false
     @State private var image: PlatformImage?
+
+    init(item: CardItem, contentMode: ContentMode = .fit, maxPixel: Int = 1600, thumbnailOnly: Bool = false) {
+        self.item = item
+        self.contentMode = contentMode
+        self.maxPixel = maxPixel
+        self.thumbnailOnly = thumbnailOnly
+        _image = State(initialValue: thumbnailOnly ? nil : ThumbnailStore.shared.cachedSharp(for: item, maxPixel: maxPixel))
+    }
 
     var body: some View {
         ZStack {
@@ -121,9 +198,21 @@ private struct MacPreviewImage: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .task(id: item.id) {
-            image = await ThumbnailStore.shared.thumbnail(for: item, maxPixel: maxPixel)
+        .task(id: item.id) { await load() }
+    }
+
+    private func load() async {
+        let store = ThumbnailStore.shared
+        if thumbnailOnly || item.kind == .video {
+            image = await store.thumbnail(for: item, maxPixel: CGFloat(maxPixel))
+            return
         }
+        if store.cachedSharp(for: item, maxPixel: maxPixel) != nil, image != nil { return }
+        async let sharp = store.sharpImage(for: item, maxPixel: maxPixel)
+        if image == nil, let thumb = await store.thumbnail(for: item, maxPixel: 640), !Task.isCancelled {
+            image = thumb
+        }
+        if let final = await sharp.image, !Task.isCancelled { image = final }
     }
 }
 
@@ -143,6 +232,22 @@ private struct MacAvatar: View {
     }
 }
 
+/// ⌥← / ⌥→ → move the shown photo earlier / later.
+private func optionArrowDelta(_ press: KeyPress) -> Int? {
+    guard press.modifiers.contains(.option), !press.modifiers.contains(.command) else { return nil }
+    switch press.key {
+    case .leftArrow: return -1
+    case .rightArrow: return 1
+    default: return nil
+    }
+}
+
+/// Warms the sharp cache for the photos around `index`.
+private func prefetchNeighbours(of items: [CardItem], index: Int, maxPixel: Int) {
+    let near = MacPreviewLogic.prefetchIndices(current: index, count: items.count).map { items[$0] }
+    ThumbnailStore.shared.prefetchSharp(items: near, maxPixel: maxPixel)
+}
+
 // MARK: - Story
 
 /// Story: one photo at a time in a 9:16 frame, segmented progress bars,
@@ -150,13 +255,28 @@ private struct MacAvatar: View {
 private struct MacStoryPreview: View {
     let title: String
     let items: [CardItem]
+    @Binding var currentID: String?
+    var compact = false
+    let onMove: (String, Int) -> Void
 
     /// Seconds each photo stays up before advancing (Instagram uses 5).
     private let duration: Double = 5
-    @State private var index = 0
     @State private var progress: Double = 0
-    @State private var paused = false
+    @State private var paused: Bool
     @FocusState private var focused: Bool
+
+    init(title: String, items: [CardItem], currentID: Binding<String?>, compact: Bool,
+         onMove: @escaping (String, Int) -> Void) {
+        self.title = title
+        self.items = items
+        _currentID = currentID
+        self.compact = compact
+        self.onMove = onMove
+        _paused = State(initialValue: compact)
+    }
+
+    private var index: Int { MacPreviewLogic.startIndex(ids: items.map(\.id), currentID: currentID) }
+    private var pixels: Int { compact ? 900 : 1600 }
 
     var body: some View {
         GeometryReader { geo in
@@ -164,7 +284,7 @@ private struct MacStoryPreview: View {
             let width = min(geo.size.width - 24, height * 9 / 16)
             ZStack(alignment: .top) {
                 if items.indices.contains(index) {
-                    MacPreviewImage(item: items[index], contentMode: .fill)
+                    MacPreviewImage(item: items[index], contentMode: .fill, maxPixel: pixels)
                         .frame(width: width, height: height)
                         .clipped()
                         .id(items[index].id)
@@ -200,16 +320,18 @@ private struct MacStoryPreview: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay {
                 // Hold ⌥: step and pause keys on the card.
-                ZStack {
-                    ShortcutHintLabel(entry: ShortcutCatalog.previousPhoto)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ShortcutHintLabel(entry: ShortcutCatalog.nextPhoto)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    ShortcutHintLabel(entry: ShortcutCatalog.previewPause)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
+                if !compact {
+                    ZStack {
+                        ShortcutHintLabel(entry: ShortcutCatalog.previousPhoto)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ShortcutHintLabel(entry: ShortcutCatalog.nextPhoto)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        ShortcutHintLabel(entry: ShortcutCatalog.previewPause)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                    }
+                    .padding(12)
+                    .allowsHitTesting(false)
                 }
-                .padding(12)
-                .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .local) { location in
@@ -221,8 +343,15 @@ private struct MacStoryPreview: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onAppear { focused = true }
+        .onAppear {
+            if currentID == nil || !items.contains(where: { $0.id == currentID }) { currentID = items.first?.id }
+            if !compact { focused = true }
+        }
         .onKeyPress(phases: .down) { press in
+            if let delta = optionArrowDelta(press) {
+                if items.indices.contains(index) { onMove(items[index].id, delta) }
+                return .handled
+            }
             switch press.key {
             case .rightArrow: step(1); return .handled
             case .leftArrow: step(-1); return .handled
@@ -230,8 +359,11 @@ private struct MacStoryPreview: View {
             default: return .ignored
             }
         }
-        .task(id: index) { await run() }
-        .animation(nil, value: index)
+        .task(id: currentID) {
+            prefetchNeighbours(of: items, index: index, maxPixel: pixels)
+            await run()
+        }
+        .animation(nil, value: currentID)
         .animation(nil, value: progress)
         .animation(nil, value: paused)
     }
@@ -265,7 +397,7 @@ private struct MacStoryPreview: View {
             paused = true
         } else {
             paused = false         // moving on resumes (e.g. after the end)
-            index = next
+            currentID = items[next].id
         }
     }
 
@@ -279,7 +411,7 @@ private struct MacStoryPreview: View {
             if paused { continue }
             progress = min(1, progress + tick / duration)
             if progress >= 1 {
-                if index + 1 < items.count { index += 1 } else { paused = true }
+                if index + 1 < items.count { currentID = items[index + 1].id } else { paused = true }
                 return
             }
         }
@@ -293,6 +425,9 @@ private struct MacStoryPreview: View {
 private struct MacCarouselPostPreview: View {
     let title: String
     let items: [CardItem]
+    @Binding var currentID: String?
+    var compact = false
+    let onMove: (String, Int) -> Void
 
     enum Crop: String, CaseIterable, Identifiable {
         case portrait = "4:5"
@@ -308,9 +443,11 @@ private struct MacCarouselPostPreview: View {
         }
     }
 
-    @State private var page = 0
     @State private var crop: Crop = .portrait
     @FocusState private var focused: Bool
+
+    private var page: Int { MacPreviewLogic.startIndex(ids: items.map(\.id), currentID: currentID) }
+    private var pixels: Int { compact ? 900 : 1600 }
 
     var body: some View {
         ScrollView {
@@ -367,6 +504,8 @@ private struct MacCarouselPostPreview: View {
                     .foregroundStyle(Theme.textTertiary)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 14)
+                    .opacity(compact ? 0 : 1)
+                    .frame(height: compact ? 0 : nil)
             }
             .frame(maxWidth: 480)
             .frame(maxWidth: .infinity)
@@ -374,22 +513,30 @@ private struct MacCarouselPostPreview: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onAppear { focused = true }
+        .onAppear {
+            if currentID == nil || !items.contains(where: { $0.id == currentID }) { currentID = items.first?.id }
+            if !compact { focused = true }
+        }
+        .task(id: currentID) { prefetchNeighbours(of: items, index: page, maxPixel: pixels) }
         .onKeyPress(phases: .down) { press in
+            if let delta = optionArrowDelta(press) {
+                if items.indices.contains(page) { onMove(items[page].id, delta) }
+                return .handled
+            }
             switch press.key {
             case .rightArrow: go(1); return .handled
             case .leftArrow: go(-1); return .handled
             default: return .ignored
             }
         }
-        .animation(nil, value: page)
+        .animation(nil, value: currentID)
         .animation(nil, value: crop)
     }
 
     private var carousel: some View {
         ZStack {
             if items.indices.contains(page) {
-                MacPreviewImage(item: items[page], contentMode: crop.ratio == nil ? .fit : .fill)
+                MacPreviewImage(item: items[page], contentMode: crop.ratio == nil ? .fit : .fill, maxPixel: pixels)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
                     .id(items[page].id)
@@ -431,58 +578,165 @@ private struct MacCarouselPostPreview: View {
     }
 
     private func go(_ delta: Int) {
-        page = max(0, min(items.count - 1, page + delta))
+        let next = max(0, min(items.count - 1, page + delta))
+        if items.indices.contains(next) { currentID = items[next].id }
     }
 }
 
 // MARK: - Profile grid
 
+private struct TileFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 /// How the photos sit on a profile grid once posted one by one in order:
 /// the last one posted lands top-left, so the sequence reads backwards.
+/// Click selects a tile; drag one onto another (or ⌥←/⌥→) to reorder.
 private struct MacProfileGridPreview: View {
     let title: String
     let items: [CardItem]
+    @Binding var currentID: String?
+    var compact = false
+    let onMove: (String, Int) -> Void
+    let onMoveTo: (String, Int) -> Void
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
+    private let space = "previewGrid"
+    @FocusState private var focused: Bool
+    @State private var frames: [String: CGRect] = [:]
+    @State private var dragID: String?
+    @State private var dragPoint: CGPoint = .zero
+    @State private var dropTargetID: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    MacAvatar(title: title, size: 56)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                        Text(verbatim: "\(items.count) posts")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.textSecondary)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        MacAvatar(title: title, size: compact ? 40 : 56)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(verbatim: "\(items.count) posts")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
                     }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-
-                LazyVGrid(columns: columns, spacing: 2) {
-                    ForEach(items.reversed()) { item in
-                        Color.clear
-                            .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                            .overlay { MacPreviewImage(item: item, contentMode: .fill, maxPixel: 600) }
-                            .clipped()
-                            .overlay(alignment: .topLeading) {
-                                MacPostNumberBadge(number: item.postOrder ?? 0, size: 11)
-                                    .padding(4)
-                            }
-                    }
-                }
-
-                Text("Your profile after posting 1, 2, 3… in order: the last one posted shows top-left.")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textTertiary)
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 14)
+                    .padding(.top, 12)
+
+                    LazyVGrid(columns: columns, spacing: 2) {
+                        ForEach(items.reversed()) { item in
+                            tile(item).id(item.id)
+                        }
+                    }
+
+                    Text("Your profile after posting 1, 2, 3… in order: the last one posted shows top-left.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textTertiary)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 14)
+                        .opacity(compact ? 0 : 1)
+                        .frame(height: compact ? 0 : nil)
+                }
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+                .coordinateSpace(name: space)
+                .onPreferenceChange(TileFramesKey.self) { frames = $0 }
+                .overlay(alignment: .topLeading) {
+                    if let dragID, let item = items.first(where: { $0.id == dragID }) {
+                        MacPostNumberBadge(number: item.postOrder ?? 0, size: 13)
+                            .scaleEffect(1.2)
+                            .offset(x: dragPoint.x + 10, y: dragPoint.y + 10)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
-            .frame(maxWidth: 520)
-            .frame(maxWidth: .infinity)
+            .onChange(of: currentID) { _, id in
+                guard let id, dragID == nil else { return }
+                withAnimation(nil) { proxy.scrollTo(id) }
+            }
+            .onAppear {
+                if let currentID { proxy.scrollTo(currentID, anchor: .center) }
+            }
         }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onAppear {
+            if !compact { focused = true }
+        }
+        .onKeyPress(phases: .down) { press in
+            if let delta = optionArrowDelta(press) {
+                if let currentID { onMove(currentID, delta) }
+                return .handled
+            }
+            guard press.modifiers.isEmpty else { return .ignored }
+            switch press.key {
+            case .leftArrow: select(by: -1); return .handled
+            case .rightArrow: select(by: 1); return .handled
+            default: return .ignored
+            }
+        }
+    }
+
+    private func select(by delta: Int) {
+        let next = MacPreviewLogic.startIndex(ids: items.map(\.id), currentID: currentID) + delta
+        if items.indices.contains(next) { currentID = items[next].id }
+    }
+
+    private func tile(_ item: CardItem) -> some View {
+        Color.clear
+            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+            .overlay { MacPreviewImage(item: item, contentMode: .fill, maxPixel: 640, thumbnailOnly: true) }
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                MacPostNumberBadge(number: item.postOrder ?? 0, size: compact ? 9 : 11)
+                    .padding(4)
+            }
+            .opacity(dragID == item.id ? 0.4 : 1)
+            // Shape, not colour alone: a frame marks the shown / drop tile.
+            .overlay {
+                if dropTargetID == item.id && dragID != item.id {
+                    Rectangle().strokeBorder(Color.white, lineWidth: 3)
+                } else if currentID == item.id {
+                    Rectangle().strokeBorder(Theme.accent, lineWidth: 3)
+                }
+            }
+            .background(GeometryReader { geo in
+                Color.clear.preference(key: TileFramesKey.self,
+                                       value: [item.id: geo.frame(in: .named(space))])
+            })
+            .contentShape(Rectangle())
+            .onTapGesture {
+                currentID = item.id
+                focused = true
+            }
+            .gesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .named(space))
+                    .onChanged { value in
+                        if dragID == nil {
+                            dragID = item.id
+                            currentID = item.id
+                            focused = true
+                        }
+                        dragPoint = value.location
+                        dropTargetID = frames.first { $0.value.contains(value.location) }?.key
+                    }
+                    .onEnded { value in
+                        let target = frames.first { $0.value.contains(value.location) }?.key
+                        if let target, target != item.id,
+                           let index = items.firstIndex(where: { $0.id == target }) {
+                            onMoveTo(item.id, index)
+                        }
+                        dragID = nil
+                        dropTargetID = nil
+                    }
+            )
     }
 }
