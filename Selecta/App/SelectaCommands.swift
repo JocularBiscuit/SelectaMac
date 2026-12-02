@@ -46,6 +46,9 @@ struct SelectaCommands: Commands {
                 .disabled(files?.addFromFolder == nil)
             Button("Add Photos from Photos Library…") { run(files?.addFromPhotos) }
                 .disabled(files?.addFromPhotos == nil)
+            // No shortcut: it opens a sheet that can take photos out of the project.
+            Button("Find Duplicates…") { run(files?.findDuplicates) }
+                .disabled(files?.findDuplicates == nil)
         }
         CommandGroup(replacing: .importExport) {
             Button("Export…") { run(loupe?.export ?? files?.export) }

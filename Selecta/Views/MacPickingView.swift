@@ -229,8 +229,10 @@ struct MacPickingView: View {
 
             if let target = library.targetProject {
                 Button("Add \(count) to “\(target.name)”") {
-                    library.addSelectionToProject(target)
-                    library.openProject(target)
+                    Task {
+                        await library.addSelectionToProject(target)
+                        library.openProject(target)
+                    }
                 }
                 .disabled(count == 0)
                 .keyboardShortcut(.return, modifiers: [])

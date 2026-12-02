@@ -350,6 +350,56 @@ final class PhotoLibrarySource {
         return result
     }
 
+    /// What duplicate matching needs per asset, straight off PHAsset.
+    struct DuplicateFacts: Sendable {
+        var creationDate: Date?
+        var width: Int
+        var height: Int
+        var isVideo: Bool
+        /// Original filenames of the asset's resources (only when asked for).
+        var filenames: [String]
+    }
+
+    /// Duplicate-matching facts for many assets in batches (one fetch per
+    /// batch, no downloads), keyed by the ids as asked. Original filenames
+    /// cost a per-asset resource lookup, so they are opt-in. Synchronous:
+    /// call it off the main actor.
+    func duplicateFacts(for assetIDs: [String], includeFilenames: Bool) -> [String: DuplicateFacts] {
+        var askedByUpper: [String: [String]] = [:]
+        for id in assetIDs { askedByUpper[id.uppercased(), default: []].append(id) }
+        var result: [String: DuplicateFacts] = [:]
+        let keys = Array(askedByUpper.keys)
+        var index = 0
+        while index < keys.count {
+            let batch = Array(keys[index..<min(index + 500, keys.count)])
+            index += batch.count
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: batch, options: nil)
+            assets.enumerateObjects { asset, _, _ in
+                let names = includeFilenames ? PHAssetResource.assetResources(for: asset).map(\.originalFilename) : []
+                let facts = DuplicateFacts(
+                    creationDate: asset.creationDate,
+                    width: asset.pixelWidth,
+                    height: asset.pixelHeight,
+                    isVideo: asset.mediaType == .video,
+                    filenames: names
+                )
+                for asked in askedByUpper[asset.localIdentifier.uppercased()] ?? [] { result[asked] = facts }
+            }
+        }
+        return result
+    }
+
+    /// File size of the asset's main resource, if PhotoKit reports it (the
+    /// `fileSize` value is not public API, so it is checked before use).
+    func originalFileSize(assetID: String) async -> Int64? {
+        guard let asset = fetchAsset(assetID) else { return nil }
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let primary = resources.first(where: { $0.type == .photo || $0.type == .video }) ?? resources.first,
+              primary.responds(to: NSSelectorFromString("fileSize")),
+              let size = primary.value(forKey: "fileSize") as? CLongLong else { return nil }
+        return Int64(size)
+    }
+
     private static func hasRawResource(_ asset: PHAsset) -> Bool {
         guard asset.mediaType == .image else { return false }
         return PHAssetResource.assetResources(for: asset).contains { resource in

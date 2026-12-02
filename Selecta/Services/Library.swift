@@ -131,6 +131,15 @@ final class Library {
     /// Result line of the last "add files" run, shown once the project has
     /// reloaded (opening a project resets `infoNote`).
     private var pendingAddNote: String?
+    /// Photos from the last add that may duplicate others (same content, not
+    /// exact). Handed to `duplicateReviewIDs` when the project reloads.
+    private var pendingReviewIDs: Set<String>?
+    /// Set while the info note offers "Review duplicates": the photos that
+    /// were just added and look like copies of others.
+    var duplicateReviewIDs: Set<String>?
+    /// Where duplicate matching reads its facts. Tests swap in fakes.
+    @ObservationIgnored var duplicateProviders: DuplicateProviders = .live
+    private var isAddingSelection = false
     private let context: ModelContext
 
     /// Settings store. Injected so tests use a throwaway suite: the test
@@ -421,6 +430,51 @@ final class Library {
         scanGeneration += 1
     }
 
+    // MARK: Resolving duplicates
+
+    /// Applies the user's choices from the duplicates sheet to the open
+    /// project: marks and the posting number of each removed photo move onto
+    /// the kept one if it has none (the kept photo's own values win), then
+    /// the removed photos leave the project. The photos and files themselves
+    /// are never touched. Returns how many photos left the project.
+    @discardableResult
+    func resolveDuplicates(_ resolutions: [DuplicateResolution]) -> Int {
+        guard let project = openedProject else { return 0 }
+        var valid: [DuplicateResolution] = []
+        for r in resolutions {
+            guard item(id: r.keep) != nil else { continue }
+            let removed = r.remove.filter { $0 != r.keep && item(id: $0) != nil }
+            if !removed.isEmpty { valid.append(DuplicateResolution(keep: r.keep, remove: removed)) }
+        }
+        guard !valid.isEmpty else { return 0 }
+
+        for r in valid {
+            guard let kept = item(id: r.keep) else { continue }
+            let marks = DuplicateMerge.merged(kept: kept, removed: r.remove.compactMap { item(id: $0) })
+            mutate(id: r.keep) {
+                $0.rating = marks.rating
+                $0.flag = marks.flag
+                $0.label = marks.label
+            }
+        }
+        commitPostOrder(DuplicateMerge.numbers(after: valid, order: project.postOrder), to: project)
+
+        let gone = Set(valid.flatMap(\.remove))
+        remove(ids: gone, from: project)
+        items.removeAll { gone.contains($0.id) }
+        selection.subtract(gone)
+        rebuildIndex()
+        applyPostOrder(from: project)
+        scanGeneration += 1
+        return gone.count
+    }
+
+    /// Closes the info note and anything it offers.
+    func dismissInfoNote() {
+        infoNote = nil
+        duplicateReviewIDs = nil
+    }
+
     // MARK: Posting order (numbers within the open project)
 
     /// Keep `selectionOrder` in step with `selection`: ids that left the Set
@@ -667,11 +721,83 @@ final class Library {
     }
 
     /// Add the current multi-selection to a project (the bridge from gallery/
-    /// folder selection → project, where the user then rates).
-    func addSelectionToProject(_ project: ProjectRecord) {
-        add(ids: selection, to: project)
+    /// folder selection → project, where the user then rates). Exact
+    /// duplicates of photos already in the project are left out; photos that
+    /// look like the same shot in another file are added and offered for
+    /// review. The note shows once the project opens.
+    @discardableResult
+    func addSelectionToProject(_ project: ProjectRecord) async -> AddFilesResult {
+        guard !isAddingSelection else { return AddFilesResult() }
+        isAddingSelection = true
+        defer { isAddingSelection = false }
+
+        let chosen = selection
+        let picked = items.filter { chosen.contains($0.id) }
+        let existing = Set(project.itemIDs)
+        var result = AddFilesResult()
+        let fresh = picked.filter { !existing.contains($0.id) }
+        result.duplicates = picked.count - fresh.count
+        // Selected ids with no loaded item are added as they are.
+        let unloaded = chosen.subtracting(picked.map(\.id)).subtracting(existing)
+
+        let screen = await screenNewPhotos(fresh, for: project)
+        result.duplicates += screen.dropped.count
+        result.possibleDuplicates = screen.review.count
+        let toAdd = Set(fresh.map(\.id)).subtracting(screen.dropped).union(unloaded)
+        result.added = toAdd.count
+        add(ids: toAdd, to: project)
+        if result.duplicates > 0 || result.possibleDuplicates > 0 {
+            pendingAddNote = result.note
+            pendingReviewIDs = screen.review.isEmpty ? nil : screen.review
+        }
         if targetProject === project { targetProject = nil }
         returnToProject = nil
+        return result
+    }
+
+    /// What `screenNewPhotos` found among photos about to be added.
+    struct AddScreening {
+        /// New photos that are exact copies of one already there (or of an
+        /// earlier new one): not added.
+        var dropped: Set<String> = []
+        /// New photos that look like the same shot as another (different
+        /// file or format): added, offered for review.
+        var review: Set<String> = []
+    }
+
+    /// Compares `newItems` with the project's members and with each other.
+    /// Scans in the background; the project's own members come from the open
+    /// grid when it is open, else they are loaded from their sources.
+    func screenNewPhotos(_ newItems: [CardItem], for project: ProjectRecord) async -> AddScreening {
+        guard !newItems.isEmpty else { return AddScreening() }
+        let newIDs = Set(newItems.map(\.id))
+        let members: [CardItem]
+        if openedProject === project {
+            members = items
+        } else {
+            members = await resolveMembers(project.itemIDs).resolved
+        }
+        let all = members.filter { !newIDs.contains($0.id) } + newItems
+        let result = await DuplicateScanner.scan(items: all, providers: duplicateProviders)
+
+        var screening = AddScreening()
+        let order = Dictionary(all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for group in result.groups {
+            for part in group.exactParts {
+                let sorted = part.sorted { (order[$0] ?? 0) < (order[$1] ?? 0) }
+                let hasOld = sorted.contains { !newIDs.contains($0) }
+                var keptNew = false
+                for id in sorted where newIDs.contains(id) {
+                    if hasOld || keptNew { screening.dropped.insert(id) } else { keptNew = true }
+                }
+            }
+            if group.kind == .sameContent {
+                for id in group.ids where newIDs.contains(id) && !screening.dropped.contains(id) {
+                    screening.review.insert(id)
+                }
+            }
+        }
+        return screening
     }
 
     /// Cancel out of picking photos before anything's been selected: back to
@@ -795,6 +921,7 @@ final class Library {
     func openProject(_ project: ProjectRecord) {
         let allIDs = project.itemIDs
         infoNote = nil
+        duplicateReviewIDs = nil
         guard !allIDs.isEmpty else {
             openEmptyProject(project)
             return
@@ -807,66 +934,14 @@ final class Library {
         isLoading = true
 
         Task {
-            // Group members by their originating source: each item's id is
-            // "<originCardKey>|<baseNameLower>", the same key ratings for it
-            // are stored under, whatever the Library's OWN current cardKey
-            // happens to be while this loads.
-            var byOrigin: [String: [String]] = [:]
-            for id in allIDs {
-                let key = id.components(separatedBy: "|").first ?? ""
-                byOrigin[key, default: []].append(id)
-            }
-
-            var resolved: [CardItem] = []
-            var unresolvedCount = 0
-
-            if let photoIDs = byOrigin.removeValue(forKey: "photoslib") {
-                if await PhotoLibrarySource.shared.requestAccess() {
-                    let assetIDs = photoIDs.map { String($0.dropFirst("photoslib|".count)) }
-                    let loaded = await PhotoLibrarySource.shared.loadAssets(lowercasedLocalIDs: assetIDs)
-                    resolved += loaded
-                    unresolvedCount += photoIDs.count - loaded.count
-                } else {
-                    unresolvedCount += photoIDs.count
-                }
-            }
-
-            if !byOrigin.isEmpty {
-                let sessions = (try? context.fetch(FetchDescriptor<CardSession>())) ?? []
-                let sessionByKey = Dictionary(sessions.map { ($0.cardKey, $0) }, uniquingKeysWith: { a, _ in a })
-                for (originKey, ids) in byOrigin {
-                    let wantedBaseNames = Set(ids.compactMap { id -> String? in
-                        let parts = id.components(separatedBy: "|")
-                        return parts.count > 1 ? parts[1] : nil
-                    })
-                    guard let session = sessionByKey[originKey] else {
-                        unresolvedCount += ids.count
-                        continue
-                    }
-                    var stale = false
-                    guard let url = try? URL(resolvingBookmarkData: session.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
-                          url.startAccessingSecurityScopedResource() else {
-                        unresolvedCount += ids.count
-                        continue
-                    }
-                    // Parent folders of individually added files are read
-                    // flat and only for the wanted names.
-                    let flat = originKey.hasPrefix(Self.fileSessionPrefix)
-                    let scanned = await Task.detached(priority: .userInitiated) {
-                        Self.scanFolder(root: url, cardKey: originKey, recursive: !flat,
-                                        only: flat ? wantedBaseNames : nil)
-                    }.value
-                    let matched = scanned.filter { wantedBaseNames.contains($0.baseName.lowercased()) }
-                    resolved += matched
-                    unresolvedCount += ids.count - matched.count
-                }
-            }
+            let (resolved, unresolvedCount) = await resolveMembers(allIDs)
 
             guard openRequestToken == token else { return }   // a newer open superseded this one
             isLoading = false
 
             guard !resolved.isEmpty else {
                 pendingAddNote = nil
+                pendingReviewIDs = nil
                 loadError = unresolvedCount > 0
                     ? "None of this project's photos could be reached right now. Their source (Photos library or a card) may be unavailable."
                     : "This project is empty. Add photos from your Photos library or a card/folder."
@@ -891,7 +966,9 @@ final class Library {
                 : nil
             let note = [pendingAddNote, unreachable].compactMap { $0 }.joined(separator: " ")
             infoNote = note.isEmpty ? nil : note
+            duplicateReviewIDs = note.isEmpty ? nil : pendingReviewIDs
             pendingAddNote = nil
+            pendingReviewIDs = nil
             undoStack.removeAll()
             selection.removeAll()
             selectionMode = false
@@ -905,6 +982,68 @@ final class Library {
             scanGeneration += 1
             backfillRawFlags()
         }
+    }
+
+    /// Loads the photos behind member ids ("<originCardKey>|<baseNameLower>")
+    /// from their sources: Photos assets by identifier, files by re-scanning
+    /// their folder (individually added files flat, only the wanted names).
+    /// Returns what resolved and how many ids could not be reached.
+    private func resolveMembers(_ ids: [String]) async -> (resolved: [CardItem], unresolved: Int) {
+        // Group members by their originating source: each item's id is
+        // "<originCardKey>|<baseNameLower>", the same key ratings for it
+        // are stored under, whatever the Library's OWN current cardKey
+        // happens to be while this loads.
+        var byOrigin: [String: [String]] = [:]
+        for id in ids {
+            let key = id.components(separatedBy: "|").first ?? ""
+            byOrigin[key, default: []].append(id)
+        }
+
+        var resolved: [CardItem] = []
+        var unresolvedCount = 0
+
+        if let photoIDs = byOrigin.removeValue(forKey: "photoslib") {
+            if await PhotoLibrarySource.shared.requestAccess() {
+                let assetIDs = photoIDs.map { String($0.dropFirst("photoslib|".count)) }
+                let loaded = await PhotoLibrarySource.shared.loadAssets(lowercasedLocalIDs: assetIDs)
+                resolved += loaded
+                unresolvedCount += photoIDs.count - loaded.count
+            } else {
+                unresolvedCount += photoIDs.count
+            }
+        }
+
+        if !byOrigin.isEmpty {
+            let sessions = (try? context.fetch(FetchDescriptor<CardSession>())) ?? []
+            let sessionByKey = Dictionary(sessions.map { ($0.cardKey, $0) }, uniquingKeysWith: { a, _ in a })
+            for (originKey, ids) in byOrigin {
+                let wantedBaseNames = Set(ids.compactMap { id -> String? in
+                    let parts = id.components(separatedBy: "|")
+                    return parts.count > 1 ? parts[1] : nil
+                })
+                guard let session = sessionByKey[originKey] else {
+                    unresolvedCount += ids.count
+                    continue
+                }
+                var stale = false
+                guard let url = try? URL(resolvingBookmarkData: session.bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
+                      url.startAccessingSecurityScopedResource() else {
+                    unresolvedCount += ids.count
+                    continue
+                }
+                // Parent folders of individually added files are read
+                // flat and only for the wanted names.
+                let flat = originKey.hasPrefix(Self.fileSessionPrefix)
+                let scanned = await Task.detached(priority: .userInitiated) {
+                    Self.scanFolder(root: url, cardKey: originKey, recursive: !flat,
+                                    only: flat ? wantedBaseNames : nil)
+                }.value
+                let matched = scanned.filter { wantedBaseNames.contains($0.baseName.lowercased()) }
+                resolved += matched
+                unresolvedCount += ids.count - matched.count
+            }
+        }
+        return (resolved, unresolvedCount)
     }
 
     /// An empty project is a normal state, not a failure: open it with no
@@ -928,6 +1067,7 @@ final class Library {
         cardUnavailable = false
         loadError = nil
         infoNote = nil
+        duplicateReviewIDs = nil
         undoStack.removeAll()
         selection.removeAll()
         selectionMode = false
@@ -1083,12 +1223,15 @@ final class Library {
         var duplicates = 0
         var unsupported = 0
         var unreachable = 0
+        /// Added, but look like the same shot as another photo.
+        var possibleDuplicates = 0
 
         var note: String {
             var parts = [added == 0 ? "No photos added" : "Added \(added) photo\(added == 1 ? "" : "s")"]
             if duplicates > 0 { parts.append("\(duplicates) already in project") }
             if unsupported > 0 { parts.append("\(unsupported) skipped (unsupported)") }
             if unreachable > 0 { parts.append("\(unreachable) skipped (no access)") }
+            if possibleDuplicates > 0 { parts.append("\(possibleDuplicates) possible duplicate\(possibleDuplicates == 1 ? "" : "s")") }
             return parts.joined(separator: " · ")
         }
     }
@@ -1175,6 +1318,17 @@ final class Library {
         for id in newIDs {
             if seen.insert(id).inserted { fresh.append(id) } else { result.duplicates += 1 }
         }
+        // Same photo through another door (a folder and a single file, a
+        // file and its Photos asset): skip it. Same shot in another file:
+        // add it and offer a review.
+        var review: Set<String> = []
+        if !fresh.isEmpty {
+            let screen = await screenNewPhotos(await resolveMembers(fresh).resolved, for: project)
+            result.duplicates += screen.dropped.count
+            fresh.removeAll { screen.dropped.contains($0) }
+            review = screen.review
+            result.possibleDuplicates = review.count
+        }
         result.added = fresh.count
         try? context.save()
         guard !fresh.isEmpty else {
@@ -1183,6 +1337,7 @@ final class Library {
         }
         add(ids: Set(fresh), to: project)
         pendingAddNote = result.note
+        pendingReviewIDs = review.isEmpty ? nil : review
         if openedProject === project { openProject(project) }
         return result
     }

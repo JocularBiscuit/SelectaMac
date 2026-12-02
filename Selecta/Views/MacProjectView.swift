@@ -59,6 +59,9 @@ struct MacProjectView: View {
     /// "Add Photos to …" chooser: Photos Library or Folder / SD Card.
     @State private var showAddPhotosChooser = false
     @State private var showExport = false
+    /// "Find Duplicates…" sheet; `duplicateFilter` limits it to photos just added.
+    @State private var showDuplicates = false
+    @State private var duplicateFilter: Set<String>?
     @State private var loupeItemID: String?
     /// Order the loupe steps through when opened from the list (which can
     /// sort by columns the Library can't); nil = the Library's order.
@@ -161,7 +164,11 @@ struct MacProjectView: View {
         // the content so nothing shifts when it appears or goes.
         .overlay(alignment: .bottom) {
             if let note = library.infoNote {
-                MacInfoNote(text: note) { library.infoNote = nil }
+                MacInfoNote(
+                    text: note,
+                    actionTitle: library.duplicateReviewIDs == nil ? nil : "Review duplicates",
+                    action: { findDuplicates(only: library.duplicateReviewIDs) }
+                ) { library.dismissInfoNote() }
                     .padding(.bottom, 16)
                     .transition(.opacity)
             }
@@ -250,6 +257,8 @@ struct MacProjectView: View {
                     Button("Project Map") { openProjectMap() }
                     Button("Preview Posts") { showPreview() }
                         .disabled(!actions.hasNumberedPhotos)
+                    Divider()
+                    Button("Find Duplicates…") { findDuplicates() }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }
@@ -314,6 +323,9 @@ struct MacProjectView: View {
             MacAlbumBrowserView { albumID in
                 openAlbum(albumID)
             }
+        }
+        .sheet(isPresented: $showDuplicates) {
+            MacDuplicatesSheet(library: library, onlyIDs: duplicateFilter)
         }
         .sheet(isPresented: $showExport) {
             MacExportView(library: library, fixedItems: library.selection.isEmpty ? nil : selectionOrAll)
@@ -393,7 +405,7 @@ struct MacProjectView: View {
     private var isPresentingModal: Bool {
         actions.isShowingProjectMap || actions.isShowingPostingOrder || actions.isShowingPreview
             || actions.isConfirmingRemove || actions.isShowingSetNumber || actions.isConfirmingClearAllNumbers
-            || showFolderImporter || showAlbumBrowser || showAddPhotosChooser || showExport
+            || showFolderImporter || showAlbumBrowser || showAddPhotosChooser || showExport || showDuplicates
             || showCreateAlbumAlert || albumResultMessage != nil || albumNameClash != nil
             || shareCoordinator.errorMessage != nil || library.loadError != nil
             || library.isSelectingFromGallery
@@ -441,8 +453,16 @@ struct MacProjectView: View {
             export: hasItems ? { showExport = true } : nil,
             share: hasSelection ? { shareCoordinator.begin(selectionOrAll) } : nil,
             shareNumbered: hasItems && !library.numberedItems.isEmpty ? { shareInOrder(library.numberedItems) } : nil,
-            createAlbum: hasSelection ? { promptCreateAlbum() } : nil
+            createAlbum: hasSelection ? { promptCreateAlbum() } : nil,
+            findDuplicates: hasItems ? { findDuplicates() } : nil
         )
+    }
+
+    /// Opens the duplicates sheet for the whole project, or only for the
+    /// photos just added (`only`).
+    private func findDuplicates(only ids: Set<String>? = nil) {
+        duplicateFilter = ids
+        showDuplicates = true
     }
 
     // MARK: Adding photos (toolbar, empty state, chooser and File menu)
@@ -554,6 +574,7 @@ struct MacProjectFileActions {
     var share: (() -> Void)?
     var shareNumbered: (() -> Void)?
     var createAlbum: (() -> Void)?
+    var findDuplicates: (() -> Void)?
 }
 
 private struct MacProjectFileActionsKey: FocusedValueKey {
@@ -571,6 +592,9 @@ extension FocusedValues {
 /// after a few seconds; never blocks input to the grid underneath.
 struct MacInfoNote: View {
     let text: String
+    /// Optional button after the text (e.g. "Review duplicates").
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
     let onDismiss: () -> Void
 
     var body: some View {
@@ -581,6 +605,13 @@ struct MacInfoNote: View {
                 .font(.callout)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+            if let actionTitle, let action {
+                Button(actionTitle) {
+                    action()
+                    onDismiss()
+                }
+                .controlSize(.small)
+            }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -597,7 +628,7 @@ struct MacInfoNote: View {
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.separator, lineWidth: 0.5))
         .task(id: text) {
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            try? await Task.sleep(nanoseconds: actionTitle == nil ? 8_000_000_000 : 20_000_000_000)
             if !Task.isCancelled { onDismiss() }
         }
     }
