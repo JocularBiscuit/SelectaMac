@@ -557,8 +557,7 @@ struct MacGridMetrics {
     static var backingScale: CGFloat { NSScreen.main?.backingScaleFactor ?? 2 }
 
     var thumbnailPixels: CGFloat {
-        let wanted = (width > 0 ? cellSize : minimum) * Self.backingScale
-        return wanted <= 400 ? 400 : 640
+        CGFloat(ImageSizing.thumbBucket(points: width > 0 ? cellSize : minimum, scale: Self.backingScale))
     }
 
     /// Item index under `point` (in the padded grid's coordinate space),

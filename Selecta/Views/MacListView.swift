@@ -48,8 +48,8 @@ struct MacListView: View {
 
     static let rowHeight: CGFloat = 44
     static let thumbSize: CGFloat = 34
-    /// Grid-sized thumbnails, so rows reuse the grid's cached decodes.
-    static let thumbPixels: CGFloat = 400
+    /// Row thumbnails at the real pixel size of the 34 pt square.
+    static var thumbPixels: CGFloat { CGFloat(ImageSizing.thumbBucket(points: thumbSize, scale: ImageSizing.currentScale)) }
 
     private var rows: [CardItem] {
         let base = library.filteredItems
@@ -595,7 +595,7 @@ private struct MacListThumb: View {
             .frame(width: MacListView.thumbSize, height: MacListView.thumbSize)
             .overlay {
                 if let image {
-                    Image(nsImage: image).resizable().scaledToFill()
+                    Image(nsImage: image).resizable().interpolation(.high).antialiased(true).scaledToFill()
                 } else {
                     Image(systemName: item.kind == .video ? "video.fill" : "photo")
                         .font(.system(size: 10))

@@ -189,16 +189,22 @@ final class PreviewCache: @unchecked Sendable {
 
     /// Cached preview image, decoded from disk, or nil. `maxPixel` downsamples
     /// (filmstrip, grid); nil returns the stored size.
-    func image(for item: CardItem, minPixels: Int, downsampleTo maxPixel: Int? = nil) -> PlatformImage? {
+    func image(for item: CardItem, minPixels: Int, downsampleTo maxPixel: Int? = nil, cover: Bool = false) -> PlatformImage? {
         guard isEnabled, let stamp = stamp(for: item),
               let url = freshURL(itemID: item.id, stamp: stamp, minPixels: minPixels) else { return nil }
         var result: PlatformImage?
         if let maxPixel {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            var longSide = maxPixel
+            if cover, let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int {
+                longSide = ImageSizing.coverLongSide(shortSide: maxPixel, width: w, height: h)
+            }
             let opts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPixel
+                kCGImageSourceThumbnailMaxPixelSize: longSide
             ]
             result = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary).map { PlatformImage.fromCGImage($0) }
         } else if let data = try? Data(contentsOf: url) {

@@ -53,7 +53,7 @@ private struct MacFilmstripThumb: View {
         ZStack {
             Rectangle().fill(Theme.cell)
             if let image {
-                Image(nsImage: image).resizable().scaledToFill()
+                Image(nsImage: image).resizable().interpolation(.high).antialiased(true).scaledToFill()
             } else {
                 Image(systemName: item.kind == .video ? "video.fill" : "photo")
                     .font(.system(size: 11))
@@ -81,7 +81,7 @@ private struct MacFilmstripThumb: View {
         .animation(nil, value: item.flag)
         .animation(nil, value: isCurrent)
         .task(id: item.id) {
-            image = await ThumbnailStore.shared.thumbnail(for: item, maxPixel: 160)
+            image = await ThumbnailStore.shared.thumbnail(for: item, maxPixel: CGFloat(ImageSizing.thumbBucket(points: 52, scale: ImageSizing.currentScale)))
         }
     }
 }

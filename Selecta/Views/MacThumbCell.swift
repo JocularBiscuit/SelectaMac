@@ -83,9 +83,16 @@ struct MacThumbCell: View {
         .animation(nil, value: isFocused)
         .task(id: "\(item.id)|\(Int(maxPixel))") {
             loadFailed = false
+            // Show whatever is already decoded right away (any size), then swap
+            // in the sharp one. No transition: same frame, just more pixels.
+            if image == nil { image = ThumbnailStore.shared.cachedThumbnail(for: item) }
             let result = await ThumbnailStore.shared.thumbnail(for: item, maxPixel: maxPixel)
-            image = result
-            if result == nil, item.kind != .video { loadFailed = true }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if let result { image = result }
+            }
+            if result == nil, image == nil, item.kind != .video { loadFailed = true }
         }
         .task(id: item.id) {
             onNeedsRawCheck?(item.id)
@@ -97,6 +104,8 @@ struct MacThumbCell: View {
         if let image {
             Image(nsImage: image)
                 .resizable()
+                .interpolation(.high)
+                .antialiased(true)
                 .scaledToFill()
         } else if loadFailed {
             Image(systemName: "exclamationmark.triangle")

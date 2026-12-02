@@ -27,6 +27,34 @@ enum ImageSizing {
         return fit * max(image.width, image.height) * scale
     }
 
+    /// Grid / list / filmstrip thumbnail buckets (SHORT side, device pixels).
+    /// Requests round up to one of these so pinch-resizing never re-decodes
+    /// per step, and a loaded thumbnail is never smaller than its cell.
+    static let thumbBuckets: [Int] = [256, 384, 512, 768, 1024, 1536]
+
+    /// Smallest bucket that covers `pixels` (the largest if none does).
+    static func thumbBucket(forPixels pixels: CGFloat) -> Int {
+        let wanted = Int(pixels.rounded(.up))
+        return thumbBuckets.first { $0 >= wanted } ?? thumbBuckets[thumbBuckets.count - 1]
+    }
+
+    /// Bucket for a square cell of `points` on a display with `scale`.
+    static func thumbBucket(points: CGFloat, scale: CGFloat) -> Int {
+        thumbBucket(forPixels: points * scale)
+    }
+
+    /// Long side to decode so the SHORT side of an aspect-filled image reaches
+    /// `shortSide` pixels (a square cell crops the long side, so bounding the
+    /// long side alone would leave a 3:2 photo at 2/3 of the cell's pixels).
+    /// Capped at twice the short side (panoramas) and at the source's own
+    /// size (never upscale). Unknown dimensions fall back to `shortSide`.
+    static func coverLongSide(shortSide: Int, width: Int, height: Int) -> Int {
+        guard width > 0, height > 0 else { return shortSide }
+        let longSource = max(width, height), shortSource = min(width, height)
+        let wanted = Int((Double(shortSide) * Double(longSource) / Double(shortSource)).rounded(.up))
+        return max(1, min(wanted, shortSide * 2, longSource))
+    }
+
     /// Rounds up to the bucket grid (never below `minimumPixels`).
     static func bucketed(_ pixels: CGFloat) -> Int {
         let wanted = max(Int(pixels.rounded(.up)), minimumPixels)

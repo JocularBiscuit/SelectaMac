@@ -60,7 +60,7 @@ final class ThumbnailStore: @unchecked Sendable {
 
     /// Thumbnail decode buckets (device pixels). Requests are rounded up to
     /// one of these so pinch-resizing never triggers a re-decode per step.
-    static let thumbBuckets: [CGFloat] = [240, 400, 640]
+    static let thumbBuckets: [CGFloat] = ImageSizing.thumbBuckets.map { CGFloat($0) }
 
     /// Sharp (loupe / preview pane) images: a small LRU by cost so memory stays
     /// bounded (~6 full-size photos at most), separate from the thumbnails.
@@ -71,7 +71,7 @@ final class ThumbnailStore: @unchecked Sendable {
 
     private init() {
         // Cost-based eviction: ~320 MB of decoded pixels, biggest wins first out.
-        memory.totalCostLimit = 320 * 1024 * 1024
+        memory.totalCostLimit = 512 * 1024 * 1024
         sharp.totalCostLimit = 400 * 1024 * 1024
         sharp.countLimit = 6
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -83,13 +83,16 @@ final class ThumbnailStore: @unchecked Sendable {
 
     /// Grid/filmstrip thumbnail. `maxPixel` is in device pixels.
     func thumbnail(for item: CardItem, maxPixel: CGFloat) async -> PlatformImage? {
+        let bucket = CGFloat(ImageSizing.thumbBucket(forPixels: maxPixel))
+        // Any already-decoded image at least this sharp wins.
+        if let hit = cachedThumbnail(for: item, minPixels: bucket) { return hit }
         if let assetID = item.assetLocalID {
-            let bucket = Self.thumbBuckets.first { $0 >= maxPixel } ?? Self.thumbBuckets[Self.thumbBuckets.count - 1]
             let key = assetKey(assetID, bucket: bucket) as NSString
-            if let hit = memory.object(forKey: key) { return hit }
-            if PreviewCache.shared.isEnabled, item.kind != .video {
+            // Big cells downsample from the ~2560 px preview cache (off main,
+            // works offline) instead of asking PhotoKit again.
+            if bucket >= 512, PreviewCache.shared.isEnabled, item.kind != .video {
                 let fromPreview: PlatformImage? = await Task.detached(priority: .userInitiated) {
-                    PreviewCache.shared.image(for: item, minPixels: Int(bucket), downsampleTo: Int(bucket))
+                    PreviewCache.shared.image(for: item, minPixels: Int(bucket), downsampleTo: Int(bucket), cover: true)
                 }.value
                 if let fromPreview {
                     memory.setObject(fromPreview, forKey: key, cost: Self.pixelCost(of: fromPreview))
@@ -99,7 +102,21 @@ final class ThumbnailStore: @unchecked Sendable {
             return await assetImage(assetID: assetID, bucket: bucket)
         }
         guard let url = item.previewURL else { return nil }
-        return await image(for: url, maxPixel: maxPixel, diskCache: true)
+        return await image(for: url, maxPixel: bucket, diskCache: true, cover: true)
+    }
+
+    /// Memory-only lookup (cheap, main-thread safe). With `minPixels` the
+    /// smallest cached bucket at least that sharp, else nil. Without it the
+    /// largest cached bucket, to show something while the right size loads.
+    func cachedThumbnail(for item: CardItem, minPixels: CGFloat? = nil) -> PlatformImage? {
+        let url = item.assetLocalID == nil ? item.previewURL : nil
+        if item.assetLocalID == nil, url == nil { return nil }
+        let buckets = minPixels == nil ? Self.thumbBuckets.reversed() : Self.thumbBuckets.filter { $0 >= minPixels! }
+        for px in buckets {
+            let key = item.assetLocalID.map { assetKey($0, bucket: px) } ?? cacheKey(url: url!, maxPixel: px)
+            if let hit = memory.object(forKey: key as NSString) { return hit }
+        }
+        return nil
     }
 
     /// Result of a sharp (view-sized) load.
@@ -319,7 +336,7 @@ final class ThumbnailStore: @unchecked Sendable {
 
     // MARK: Core pipeline
 
-    private func image(for url: URL, maxPixel: CGFloat, diskCache: Bool) async -> PlatformImage? {
+    private func image(for url: URL, maxPixel: CGFloat, diskCache: Bool, cover: Bool = false) async -> PlatformImage? {
         let key = cacheKey(url: url, maxPixel: maxPixel)
 
         if let hit = memory.object(forKey: key as NSString) { return hit }
@@ -337,7 +354,7 @@ final class ThumbnailStore: @unchecked Sendable {
         if Task.isCancelled { return nil }
 
         let decoded: PlatformImage? = await Task.detached(priority: .userInitiated) { [cacheDir] in
-            guard let img = Self.decode(url: url, maxPixel: maxPixel) else { return nil }
+            guard let img = Self.decode(url: url, maxPixel: maxPixel, cover: cover) else { return nil }
             if diskCache, let data = img.jpegDataCompat(compressionQuality: 0.8) {
                 let dest = cacheDir.appendingPathComponent(key).appendingPathExtension("jpg")
                 try? data.write(to: dest, options: .atomic)
@@ -351,16 +368,19 @@ final class ThumbnailStore: @unchecked Sendable {
         return decoded
     }
 
-    private static func pixelCost(of image: PlatformImage) -> Int {
+    /// NSCache cost: decoded RGBA bytes.
+    static func pixelCost(width: Int, height: Int) -> Int { max(1, width * height * 4) }
+
+    static func pixelCost(of image: PlatformImage) -> Int {
         guard let cg = image.cgImageCompat else { return 1 }
-        return cg.width * cg.height * 4
+        return pixelCost(width: cg.width, height: cg.height)
     }
 
-    private static func decode(url: URL, maxPixel: CGFloat) -> PlatformImage? {
+    private static func decode(url: URL, maxPixel: CGFloat, cover: Bool = false) -> PlatformImage? {
         let ext = url.pathExtension.lowercased()
         if FileTypes.video.contains(ext) { return videoPosterFrame(url: url, maxPixel: maxPixel) }
 
-        if let img = imageIOThumbnail(url: url, maxPixel: maxPixel) { return img }
+        if let img = imageIOThumbnail(url: url, maxPixel: maxPixel, cover: cover) { return img }
 
         // Last-ditch RAW render at reduced size.
         if FileTypes.raw.contains(ext) { return ciRawRender(url: url, maxPixel: maxPixel) }
@@ -369,14 +389,21 @@ final class ThumbnailStore: @unchecked Sendable {
 
     /// ImageIO decode. For RAW files this pulls the embedded JPEG preview;
     /// for JPEGs it downsample-decodes without loading the full bitmap.
-    private static func imageIOThumbnail(url: URL, maxPixel: CGFloat) -> PlatformImage? {
+    /// `cover`: `maxPixel` is the SHORT side the aspect-filled cell needs, so
+    /// the long side is derived from the image's aspect ratio.
+    private static func imageIOThumbnail(url: URL, maxPixel: CGFloat, cover: Bool = false) -> PlatformImage? {
         let srcOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, srcOptions as CFDictionary) else { return nil }
+        var longSide = Int(maxPixel)
+        if cover, let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int {
+            longSide = ImageSizing.coverLongSide(shortSide: longSide, width: w, height: h)
+        }
         let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel)
+            kCGImageSourceThumbnailMaxPixelSize: longSide
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else { return nil }
         return PlatformImage.fromCGImage(cg)

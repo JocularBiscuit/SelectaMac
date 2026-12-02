@@ -141,11 +141,19 @@ final class PhotoLibrarySource {
     /// Grid thumbnail for one asset.
     func thumbnail(assetID: String, maxPixel: CGFloat) async -> PlatformImage? {
         guard let asset = fetchAsset(assetID) else { return nil }
-        return await requestImage(
-            asset: asset,
-            targetSize: CGSize(width: maxPixel, height: maxPixel),
-            contentMode: .aspectFill
-        )
+        // `maxPixel` is the cell's short side. Request an exact aspect-fit size
+        // whose short side reaches it (a square aspect-fill request can come
+        // back smaller than the cell, and `.fast` resizing returns nearby,
+        // softer sizes).
+        let short = Int(maxPixel)
+        let w = asset.pixelWidth, h = asset.pixelHeight
+        var target = CGSize(width: short, height: short)
+        if w > 0, h > 0 {
+            let long = ImageSizing.coverLongSide(shortSide: short, width: w, height: h)
+            let ratio = CGFloat(long) / CGFloat(max(w, h))
+            target = CGSize(width: max(1, (CGFloat(w) * ratio).rounded()), height: max(1, (CGFloat(h) * ratio).rounded()))
+        }
+        return await requestImage(asset: asset, targetSize: target, contentMode: .aspectFit, exact: true)
     }
 
     /// Staleness stamp (modification date) for the preview cache.
@@ -439,11 +447,11 @@ final class PhotoLibrarySource {
     /// exactly once, with the final image (or nil on failure/cancel). Task
     /// cancellation cancels the underlying PhotoKit request (stopping any
     /// in-flight iCloud download) and resumes with nil immediately.
-    private func requestImage(asset: PHAsset, targetSize: CGSize, contentMode: PHImageContentMode) async -> PlatformImage? {
+    private func requestImage(asset: PHAsset, targetSize: CGSize, contentMode: PHImageContentMode, exact: Bool = false) async -> PlatformImage? {
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .highQualityFormat
-        options.resizeMode = .fast
+        options.resizeMode = exact ? .exact : .fast
         let once = ResumeOnce()
         let canceller = RequestCanceller()
         return await withTaskCancellationHandler {
