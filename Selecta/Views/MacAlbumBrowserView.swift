@@ -23,6 +23,7 @@ struct MacAlbumBrowserView: View {
                     BrowseLevelView(
                         title: "Albums",
                         loader: { PhotosImportCoordinator.fetchTopLevel() },
+                        showsSharedAlbums: true,
                         onOpenAlbum: { id in
                             dismiss()
                             onOpenAlbum(id)
@@ -60,10 +61,12 @@ struct MacAlbumBrowserView: View {
     private struct BrowseLevelView: View {
         let title: String
         let loader: () -> [PhotosImportCoordinator.BrowseEntry]
+        var showsSharedAlbums = false
         let onOpenAlbum: (String) -> Void
 
         @State private var entries: [PhotosImportCoordinator.BrowseEntry] = []
         @State private var loaded = false
+        @State private var shared: PhotosImportCoordinator.SharedSection?
 
         var body: some View {
             List {
@@ -107,12 +110,69 @@ struct MacAlbumBrowserView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                if showsSharedAlbums, let shared {
+                    Section("Shared Albums") {
+                        switch shared {
+                        case .empty(let hint):
+                            Text(hint).font(.footnote).foregroundStyle(Theme.textSecondary)
+                        case .albums(let albums):
+                            ForEach(albums) { a in
+                                Button { onOpenAlbum(a.id) } label: {
+                                    HStack(spacing: 10) {
+                                        SharedAlbumCover(albumID: a.id)
+                                        Text(a.title)
+                                        Spacer()
+                                        Text("\(a.count)").foregroundStyle(Theme.textTertiary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
             }
             .navigationTitle(title)
             .task {
                 guard !loaded else { return }
                 entries = await Task.detached(priority: .userInitiated) { loader() }.value
                 loaded = true
+                if showsSharedAlbums {
+                    shared = await Task.detached(priority: .userInitiated) {
+                        PhotosImportCoordinator.fetchSharedAlbums()
+                    }.value
+                }
+            }
+        }
+    }
+
+    /// 2x2 cover collage for a shared album row.
+    private struct SharedAlbumCover: View {
+        let albumID: String
+        @State private var images: [PlatformImage] = []
+
+        var body: some View {
+            let cell: CGFloat = 22
+            VStack(spacing: 1) {
+                ForEach(0..<2, id: \.self) { row in
+                    HStack(spacing: 1) {
+                        ForEach(0..<2, id: \.self) { col in
+                            let i = row * 2 + col
+                            Group {
+                                if i < images.count {
+                                    Image(nsImage: images[i]).resizable().scaledToFill()
+                                } else {
+                                    Rectangle().fill(Theme.textTertiary.opacity(0.2))
+                                }
+                            }
+                            .frame(width: cell, height: cell)
+                            .clipped()
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .task {
+                images = await PhotoLibrarySource.shared.coverImages(albumID: albumID, count: 4, maxPixel: 96)
             }
         }
     }

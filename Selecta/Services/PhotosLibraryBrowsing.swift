@@ -134,4 +134,49 @@ enum PhotosImportCoordinator {
         visit(list, depth: 0)
         return ids
     }
+
+    // MARK: iCloud Shared Albums
+
+    /// Plain data for one album row, so sectioning logic is testable without
+    /// PhotoKit objects.
+    struct AlbumSummary: Equatable, Identifiable {
+        let id: String
+        let title: String
+        let count: Int
+    }
+
+    /// The "Shared Albums" section of the browser.
+    enum SharedSection: Equatable {
+        case albums([AlbumSummary])
+        /// No shared albums (or iCloud Shared Albums is off).
+        case empty(hint: String)
+    }
+
+    static let sharedAlbumsHint = "Turn on Shared Albums in Photos \u{25B8} Settings \u{25B8} iCloud"
+
+    /// Drops empty albums and decides between the list and the hint. Keeps
+    /// the incoming order (Photos' own order for shared albums).
+    nonisolated static func makeSharedSection(from summaries: [AlbumSummary]) -> SharedSection {
+        let shown = summaries.filter { $0.count > 0 }
+        return shown.isEmpty ? .empty(hint: sharedAlbumsHint) : .albums(shown)
+    }
+
+    /// iCloud Shared Albums (PHAssetCollection .album / .albumCloudShared).
+    /// Counting is a cheap fetch-result count, so thousands of photos stay fast.
+    nonisolated static func fetchSharedAlbums() -> SharedSection {
+        var summaries: [AlbumSummary] = []
+        PHAssetCollection
+            .fetchAssetCollections(with: .album, subtype: .albumCloudShared, options: nil)
+            .enumerateObjects { collection, _, _ in
+                let options = PHFetchOptions()
+                options.predicate = mediaPredicate()
+                let count = PHAsset.fetchAssets(in: collection, options: options).count
+                summaries.append(AlbumSummary(
+                    id: collection.localIdentifier,
+                    title: collection.localizedTitle ?? "Shared Album",
+                    count: count
+                ))
+            }
+        return makeSharedSection(from: summaries)
+    }
 }
