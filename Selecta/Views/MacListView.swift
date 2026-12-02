@@ -53,7 +53,8 @@ struct MacListView: View {
 
     private var rows: [CardItem] {
         let base = library.filteredItems
-        guard let localSort else { return base }
+        // The Numbered tab is always the posting order, column sorts aside.
+        guard let localSort, library.projectFolder != .numbered else { return base }
         return MacListSort.sorted(base, by: localSort.column, ascending: localSort.ascending,
                                   pixelSizes: meta.pixelSizes)
     }
@@ -85,7 +86,7 @@ struct MacListView: View {
                 actions: actions,
                 count: rows.count,
                 hint: localSort == nil && actions.canReorderByDrag
-                    ? "Drag rows to renumber · N add / remove number · ⌥-drag to copy out · ⌘C copy · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
+                    ? "Drag rows to reorder · N add / remove number · ⌥-drag to copy out · ⌘C copy · Arrows move · 0–5 rate · P pick · X reject · Return to view · G grid"
                     : "⌥-drag to copy out · ⌘C copy · Arrows move · ⇧/⌘-click for more · N add / remove number · 0–5 rate · P pick · X reject · Return to view · G grid"
             )
         }
@@ -123,6 +124,7 @@ struct MacListView: View {
             }
         }
         .background(Theme.bg)
+        .overlay { MacNumberedEmptyState(library: library, isEmpty: rows.isEmpty) }
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
@@ -373,6 +375,13 @@ struct MacListView: View {
     private func pressGesture(_ id: String, rows: [CardItem]) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
+                // A mouse-down always starts a new press (see the grid): a
+                // stale one whose mouse-up got lost must not swallow it.
+                if NSApp.currentEvent?.type == .leftMouseDown {
+                    pressedID = nil
+                    reorderDrag = nil
+                    dragOut = nil
+                }
                 if pressedID == nil {
                     pressedID = id
                     beginPress(id, rows: rows)

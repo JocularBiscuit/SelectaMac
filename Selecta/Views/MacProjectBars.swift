@@ -26,6 +26,7 @@ struct MacProjectHeader: View {
             folderTab("Picks", folder: .picks, hint: ShortcutCatalog.showPicks)
             folderTab("Not Picks", folder: .notPicks, hint: ShortcutCatalog.showNotPicks)
             folderTab("Rejects", folder: .rejects, hint: ShortcutCatalog.showRejects)
+            folderTab("Numbered", folder: .numbered, hint: ShortcutCatalog.showNumbered)
             Spacer(minLength: 0)
             layoutSwitch
             numberingToggle

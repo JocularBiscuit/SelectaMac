@@ -233,11 +233,11 @@ final class MacProjectActions {
 
     // MARK: Drag to reorder (grid and list, sorted by Number)
 
-    /// Dragging photos re-numbers them only while the photos are shown in
-    /// posting order (Number, ascending); otherwise a drag selects.
+    /// Dragging photos re-numbers them while the photos are shown in
+    /// posting order (the Numbered tab, or Number ascending), also in
+    /// numbering mode; otherwise a drag selects.
     var canReorderByDrag: Bool {
-        isInProject && !isNumbering && !library.isSelectingFromGallery
-            && library.sortKey == .postingOrder && library.sortAscending
+        isInProject && !library.isSelectingFromGallery && library.isShowingPostingOrder
     }
 
     /// Drops `moving` into gap `gap` of `displayed` (0 = before the first
@@ -615,20 +615,19 @@ private struct MacArrangeGrid: View {
     @State private var draggingID: String?
     @State private var insertIndex: Int?
     @State private var gridWidth: CGFloat = 0
+    /// Resets a dragging state whose gesture was cancelled (no `onEnded`).
+    @GestureState private var isPressing = false
 
     private let space = "arrangeGrid"
-    private let spacing: CGFloat = 8
-    private let padding: CGFloat = 12
-    private let minimum: CGFloat = 130
 
-    private var columnCount: Int {
-        max(1, Int((gridWidth - padding * 2 + spacing) / (minimum + spacing)))
-    }
+    private var metrics: MacArrangeGridMetrics { MacArrangeGridMetrics(width: gridWidth) }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: spacing)], spacing: spacing) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: MacArrangeGridMetrics.minimum),
+                                             spacing: MacArrangeGridMetrics.spacing)],
+                          spacing: MacArrangeGridMetrics.spacing) {
                     ForEach(Array(numbered.enumerated()), id: \.element.id) { index, item in
                         MacArrangeTile(item: item)
                             .opacity(draggingID == item.id && insertIndex != nil ? 0.3 : 1)
@@ -636,10 +635,6 @@ private struct MacArrangeGrid: View {
                             .overlay(alignment: .leading) { insertBar(visible: insertIndex == index, edge: -1) }
                             .overlay(alignment: .trailing) {
                                 insertBar(visible: index == numbered.count - 1 && insertIndex == numbered.count, edge: 1)
-                            }
-                            .onDrag {
-                                draggingID = item.id
-                                return NSItemProvider(object: item.id as NSString)
                             }
                             .contextMenu {
                                 Button("Move to First") { move(item.id, to: 0) }
@@ -651,7 +646,7 @@ private struct MacArrangeGrid: View {
                             }
                     }
                 }
-                .padding(padding)
+                .padding(MacArrangeGridMetrics.padding)
                 .coordinateSpace(name: space)
                 .background {
                     GeometryReader { geo in
@@ -660,12 +655,15 @@ private struct MacArrangeGrid: View {
                             .onChange(of: geo.size.width) { _, w in gridWidth = w }
                     }
                 }
-                .onDrop(of: [UTType.text], delegate: ArrangeDropDelegate(
-                    slot: { slot(at: $0) },
-                    insertIndex: $insertIndex,
-                    draggingID: $draggingID,
-                    onMove: { id, target in move(id, to: target) }
-                ))
+                // The same pointer approach as the project grid (not the
+                // system drag and drop, which proved unreliable): a drag
+                // past 4 pt picks up the tile under the press, the gap
+                // nearest the pointer shows the insertion bar, letting go
+                // drops it there. Clicks (⊖, context menu) pass through.
+                .gesture(reorderGesture)
+                .onChange(of: isPressing) { _, pressing in
+                    if !pressing { draggingID = nil; insertIndex = nil }
+                }
 
                 Text("Drag a photo between two others to slot it in; the rest renumber. ⊖ takes one out of the order.")
                     .font(.footnote)
@@ -677,6 +675,24 @@ private struct MacArrangeGrid: View {
         }
         .animation(nil, value: numbered.map(\.id))
         .animation(nil, value: insertIndex)
+    }
+
+    private var reorderGesture: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(space))
+            .updating($isPressing) { _, state, _ in state = true }
+            .onChanged { value in
+                if draggingID == nil {
+                    guard let start = metrics.tileIndex(at: value.startLocation, count: numbered.count) else { return }
+                    draggingID = numbered[start].id
+                }
+                let slot = metrics.slot(at: value.location, count: numbered.count)
+                if slot != insertIndex { insertIndex = slot }
+            }
+            .onEnded { value in
+                defer { draggingID = nil; insertIndex = nil }
+                guard let id = draggingID, let target = metrics.slot(at: value.location, count: numbered.count) else { return }
+                move(id, to: target)
+            }
     }
 
     private func removeButton(_ item: CardItem) -> some View {
@@ -701,70 +717,78 @@ private struct MacArrangeGrid: View {
                 .fill(Theme.accent)
                 .frame(width: 4)
                 .padding(.vertical, 4)
-                .offset(x: edge * (spacing / 2 + 2))
+                .offset(x: edge * (MacArrangeGridMetrics.spacing / 2 + 2))
                 .allowsHitTesting(false)
         }
-    }
-
-    /// The gap nearest the pointer, computed from the grid's own layout:
-    /// left half of a tile → before it, right half → after it.
-    private func slot(at point: CGPoint) -> Int? {
-        guard !numbered.isEmpty, gridWidth > 0 else { return nil }
-        let columns = columnCount
-        let inner = gridWidth - padding * 2
-        let cell = (inner - spacing * CGFloat(columns - 1)) / CGFloat(columns)
-        let tileHeight = cell * 4 / 3
-        let x = min(max(point.x - padding, 0), inner - 1)
-        let y = max(point.y - padding, 0)
-        let col = min(columns - 1, Int(x / (cell + spacing)))
-        let row = Int(y / (tileHeight + spacing))
-        let index = row * columns + col
-        guard index < numbered.count else { return numbered.count }
-        let withinX = x - CGFloat(col) * (cell + spacing)
-        return withinX > cell / 2 ? index + 1 : index
     }
 
     /// Put the dragged photo at `target` (an insert-before index in the
     /// current order); everything else renumbers around it.
     private func move(_ movedID: String, to target: Int) {
-        var ids = numbered.map(\.id)
-        guard let from = ids.firstIndex(of: movedID) else { return }
-        let destination = target > from ? target - 1 : target
-        guard destination != from else { return }
-        ids.remove(at: from)
-        ids.insert(movedID, at: min(destination, ids.count))
+        guard let ids = MacArrangeMove.sequence(ids: numbered.map(\.id), moved: movedID, to: target) else { return }
         library.setPostOrderSequence(ids)
     }
 }
 
-private struct ArrangeDropDelegate: DropDelegate {
-    let slot: (CGPoint) -> Int?
-    @Binding var insertIndex: Int?
-    @Binding var draggingID: String?
-    let onMove: (String, Int) -> Void
+/// Layout maths of the Arrange grid (adaptive columns, 3:4 tiles) that maps
+/// a pointer position to a tile or to the gap nearest it.
+struct MacArrangeGridMetrics {
+    static let spacing: CGFloat = 8
+    static let padding: CGFloat = 12
+    static let minimum: CGFloat = 130
 
-    func validateDrop(info: DropInfo) -> Bool {
-        draggingID != nil && info.hasItemsConforming(to: [UTType.text])
+    /// Width of the padded grid.
+    let width: CGFloat
+
+    var columns: Int { max(1, Int((width - Self.padding * 2 + Self.spacing) / (Self.minimum + Self.spacing))) }
+    private var inner: CGFloat { width - Self.padding * 2 }
+    var cellWidth: CGFloat { (inner - Self.spacing * CGFloat(columns - 1)) / CGFloat(columns) }
+    var tileHeight: CGFloat { cellWidth * 4 / 3 }
+
+    /// The tile exactly under `point` (nil in the gaps and past the last).
+    func tileIndex(at point: CGPoint, count: Int) -> Int? {
+        guard width > 0, count > 0 else { return nil }
+        let x = point.x - Self.padding, y = point.y - Self.padding
+        guard x >= 0, y >= 0, x < inner else { return nil }
+        let col = min(columns - 1, Int(x / (cellWidth + Self.spacing)))
+        let row = Int(y / (tileHeight + Self.spacing))
+        let index = row * columns + col
+        return index < count ? index : nil
     }
 
-    func dropEntered(info: DropInfo) { insertIndex = slot(info.location) }
+    /// The gap nearest the pointer: left half of a tile → before it, right
+    /// half → after it; past the last tile → the end.
+    func slot(at point: CGPoint, count: Int) -> Int? {
+        guard count > 0, width > 0 else { return nil }
+        let x = min(max(point.x - Self.padding, 0), inner - 1)
+        let y = max(point.y - Self.padding, 0)
+        let col = min(columns - 1, Int(x / (cellWidth + Self.spacing)))
+        let row = Int(y / (tileHeight + Self.spacing))
+        let index = row * columns + col
+        guard index < count else { return count }
+        let withinX = x - CGFloat(col) * (cellWidth + Self.spacing)
+        return withinX > cellWidth / 2 ? index + 1 : index
+    }
+}
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        let new = slot(info.location)
-        if new != insertIndex { insertIndex = new }
-        return DropProposal(operation: .move)
+/// The reorder step shared by the Arrange grid and list.
+enum MacArrangeMove {
+    /// `ids` with `moved` taken out and put before position `target` of the
+    /// ORIGINAL order (== count: at the end); nil when nothing changes.
+    static func sequence(ids: [String], moved: String, to target: Int) -> [String]? {
+        guard let from = ids.firstIndex(of: moved) else { return nil }
+        let target = max(0, min(ids.count, target))
+        let destination = target > from ? target - 1 : target
+        guard destination != from else { return nil }
+        var result = ids
+        result.remove(at: from)
+        result.insert(moved, at: min(destination, result.count))
+        return result
     }
 
-    func dropExited(info: DropInfo) { insertIndex = nil }
-
-    func performDrop(info: DropInfo) -> Bool {
-        defer {
-            insertIndex = nil
-            draggingID = nil
-        }
-        guard let id = draggingID, let target = slot(info.location) else { return false }
-        onMove(id, target)
-        return true
+    /// The gap (0…count) nearest a vertical position in a list of fixed-height rows.
+    static func rowSlot(y: CGFloat, rowHeight: CGFloat, count: Int) -> Int {
+        max(0, min(count, Int((y / rowHeight).rounded())))
     }
 }
 
@@ -820,26 +844,76 @@ private struct MacArrangeList: View {
     @Bindable var library: Library
     let numbered: [CardItem]
 
+    static let rowHeight: CGFloat = 56
+    private let space = "arrangeList"
+    @State private var draggingID: String?
+    @State private var insertIndex: Int?
+    @GestureState private var isPressing = false
+
     var body: some View {
-        List {
-            Section {
-                ForEach(numbered) { item in
-                    MacPostingOrderRow(item: item) {
-                        library.removePostOrderClosingGap(id: item.id)
+        ScrollView {
+            VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
+                    ForEach(numbered) { item in
+                        MacPostingOrderRow(item: item) {
+                            library.removePostOrderClosingGap(id: item.id)
+                        }
+                        .frame(height: Self.rowHeight)
+                        .opacity(draggingID == item.id && insertIndex != nil ? 0.3 : 1)
+                        .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
+                        .contentShape(Rectangle())
                     }
                 }
-                .onMove { source, destination in
-                    var ids = numbered.map(\.id)
-                    ids.move(fromOffsets: source, toOffset: destination)
-                    library.setPostOrderSequence(ids)
+                .padding(.horizontal, 16)
+                .overlay(alignment: .topLeading) { insertionLine }
+                .coordinateSpace(name: space)
+                // Pointer drag like the project list: a row follows the
+                // pointer to a gap, the bar shows where it lands.
+                .gesture(reorderGesture)
+                .onChange(of: isPressing) { _, pressing in
+                    if !pressing { draggingID = nil; insertIndex = nil }
                 }
-            } footer: {
+
                 Text("Drag a row to change the order. ⊖ takes a photo out; the rest move up.")
+                    .font(.footnote)
                     .foregroundStyle(Theme.textTertiary)
+                    .padding(.vertical, 14)
             }
         }
-        .scrollContentBackground(.hidden)
         .animation(nil, value: numbered.map(\.id))
+        .animation(nil, value: insertIndex)
+    }
+
+    @ViewBuilder
+    private var insertionLine: some View {
+        if draggingID != nil, let gap = insertIndex {
+            Capsule()
+                .fill(Theme.accent)
+                .frame(height: 3)
+                .offset(y: CGFloat(gap) * Self.rowHeight - 1.5)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var reorderGesture: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(space))
+            .updating($isPressing) { _, state, _ in state = true }
+            .onChanged { value in
+                if draggingID == nil {
+                    let row = Int(value.startLocation.y / Self.rowHeight)
+                    guard value.startLocation.y >= 0, numbered.indices.contains(row) else { return }
+                    draggingID = numbered[row].id
+                }
+                let gap = MacArrangeMove.rowSlot(y: value.location.y, rowHeight: Self.rowHeight, count: numbered.count)
+                if gap != insertIndex { insertIndex = gap }
+            }
+            .onEnded { value in
+                defer { draggingID = nil; insertIndex = nil }
+                guard let id = draggingID else { return }
+                let gap = MacArrangeMove.rowSlot(y: value.location.y, rowHeight: Self.rowHeight, count: numbered.count)
+                guard let ids = MacArrangeMove.sequence(ids: numbered.map(\.id), moved: id, to: gap) else { return }
+                library.setPostOrderSequence(ids)
+            }
     }
 }
 

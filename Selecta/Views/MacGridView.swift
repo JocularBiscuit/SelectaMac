@@ -29,6 +29,10 @@ struct MacGridView: View {
     @State private var gridWidth: CGFloat = 0
     /// What the current mouse press does (nil = no press).
     @State private var pointerPress: MacGridPointerPress?
+    /// True while the mouse button is down on the grid. SwiftUI resets it
+    /// even when the gesture is cancelled (no `onEnded`), and then clears a
+    /// stale `pointerPress` so the next press always starts fresh.
+    @GestureState private var isPressing = false
     /// Thumbnail size at the start of a trackpad pinch.
     @State private var pinchBaseSize: Double?
     @AppStorage(SettingsKeys.thumbSize) private var thumbSize = Double(MacGridMetrics.defaultSize)
@@ -59,6 +63,9 @@ struct MacGridView: View {
                     // so the target of the next key) changes instantly, and
                     // no tap gesture waits for a possible double-click.
                     .gesture(pointerGesture)
+                    .onChange(of: isPressing) { _, pressing in
+                        if !pressing, pointerPress != nil { pointerPress = nil }
+                    }
                     .animation(nil, value: thumbSize)
                 }
                 .simultaneousGesture(pinchGesture)
@@ -72,6 +79,7 @@ struct MacGridView: View {
                     withAnimation(nil) { proxy.scrollTo(items[focusedIndex].id, anchor: nil) }
                 }
             }
+            .overlay { MacNumberedEmptyState(library: library, isEmpty: items.isEmpty) }
             .focusable()
             .focusEffectDisabled()
             .focused($isFocused)
@@ -168,7 +176,7 @@ struct MacGridView: View {
                 actions: actions,
                 count: items.count,
                 hint: actions.canReorderByDrag
-                    ? "Drag photos to renumber · N add / remove number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
+                    ? "Drag photos to reorder · N add / remove number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
                     : "Click to select · drag across for more · N add / remove number · ⌥-drag to copy out · ⌘C copy · 0–5 rate · P pick · X reject · Return to view"
             )
         }
@@ -236,7 +244,13 @@ struct MacGridView: View {
     /// drag gesture, which in numbering mode left clicks doing nothing.
     private var pointerGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(gridSpace))
+            .updating($isPressing) { _, state, _ in state = true }
             .onChanged { value in
+                // A mouse-down always starts a new press: a stale state from
+                // a press whose mouse-up never reached this gesture (a
+                // double-click that opened the loupe, a cancelled drag)
+                // must not swallow it.
+                if NSApp.currentEvent?.type == .leftMouseDown { pointerPress = nil }
                 if pointerPress == nil {
                     guard let start = metrics.cellIndex(at: value.startLocation, count: items.count) else {
                         pointerPress = .ignored
@@ -285,12 +299,21 @@ struct MacGridView: View {
                     return
                 }
                 if case .reordering(let drag)? = pointerPress {
-                    if drag.isDragging, let insertion = drag.insertion {
-                        actions.reorder(moving: drag.moving, toGap: insertion.index, displayed: items.map(\.id))
-                    } else if !drag.isDragging, library.selection != [drag.pressedID] {
+                    let ids = items.map(\.id)
+                    switch MacGridClick.release(
+                        drag, translation: value.translation, isNumbering: actions.isNumbering,
+                        startIndex: ids.firstIndex(of: drag.pressedID),
+                        endIndex: metrics.index(at: value.location, count: items.count)) {
+                    case .reorder(let gap):
+                        actions.reorder(moving: drag.moving, toGap: gap, displayed: ids)
+                    case .numberClick:
+                        actions.clickNumber(id: drag.pressedID)
+                    case .selectOnly:
                         // A plain click (no drag) on a photo of a larger
                         // selection selects just that photo, like Finder.
-                        library.selection = [drag.pressedID]
+                        if library.selection != [drag.pressedID] { library.selection = [drag.pressedID] }
+                    case .nothing:
+                        break
                     }
                     return
                 }
@@ -326,6 +349,13 @@ struct MacGridView: View {
             if Self.currentClickCount >= 2 {
                 pointerPress = .ignored
                 if actions.clickNumber(id: items[index].id, clickCount: 2) { onOpenLoupe(items[index].id) }
+                return
+            }
+            // Shown in posting order: a drag past the slop re-orders, a
+            // click on release still numbers (never both).
+            if actions.canReorderByDrag {
+                let id = items[index].id
+                pointerPress = .reordering(MacReorderDrag(pressedID: id, moving: [id], numbersOnClick: true))
                 return
             }
             pointerPress = .numbering(start: index)
@@ -620,6 +650,8 @@ struct MacReorderDrag: Equatable {
     let pressedID: String
     /// Photos being moved, in display order.
     let moving: [String]
+    /// Numbering mode: releasing without a drag numbers the photo.
+    var numbersOnClick = false
     /// Moved past the click slop (until then it is still a click).
     var isDragging = false
     /// Where they would land right now.
@@ -665,6 +697,30 @@ enum MacGridClick {
                      opensLoupe: clickCount >= 2)
     }
 
+    /// What letting go of the button does after a reorder-capable press.
+    enum Release: Equatable {
+        /// Drop the photos into this gap (0…count) of the shown order.
+        case reorder(gap: Int)
+        /// Numbering mode: a real click on the pressed photo.
+        case numberClick
+        /// A plain click outside numbering mode: select only that photo.
+        case selectOnly
+        case nothing
+    }
+
+    static func release(_ drag: MacReorderDrag, translation: CGSize, isNumbering: Bool,
+                        startIndex: Int?, endIndex: Int?) -> Release {
+        if drag.isDragging {
+            return drag.insertion.map { .reorder(gap: $0.index) } ?? .nothing
+        }
+        if drag.numbersOnClick {
+            guard isNumbering, isClick(translation: translation),
+                  let startIndex, startIndex == endIndex else { return .nothing }
+            return .numberClick
+        }
+        return .selectOnly
+    }
+
     /// Less movement than this between press and release still counts as
     /// a click (a numbering click must not number after a slip-drag).
     static let clickSlop: CGFloat = 6
@@ -697,6 +753,26 @@ struct MacWidthReader: View {
             Color.clear
                 .onAppear { width = geo.size.width }
                 .onChange(of: geo.size.width) { _, w in width = w }
+        }
+    }
+}
+
+/// "No numbered photos yet" over an empty Numbered tab (grid and list).
+struct MacNumberedEmptyState: View {
+    let library: Library
+    let isEmpty: Bool
+
+    var body: some View {
+        if isEmpty, library.projectFolder == .numbered {
+            VStack(spacing: 8) {
+                Image(systemName: "list.number")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(Theme.textTertiary)
+                Text("No numbered photos yet · press N or use Numbering mode")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .allowsHitTesting(false)
         }
     }
 }

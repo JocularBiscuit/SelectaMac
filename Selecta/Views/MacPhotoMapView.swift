@@ -140,6 +140,7 @@ struct MapFilter: Hashable {
         case .picks: scope = .picks
         case .notPicks: scope = .notPicks
         case .rejects: scope = .rejects
+        case .numbered: scope = .numbered
         }
     }
 }

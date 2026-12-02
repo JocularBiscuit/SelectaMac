@@ -114,6 +114,7 @@ enum ShortcutCatalog {
     static let showPicks = ShortcutEntry("Show Picks", "2")
     static let showNotPicks = ShortcutEntry("Show Not Picks", "3")
     static let showRejects = ShortcutEntry("Show Rejects", "4")
+    static let showNumbered = ShortcutEntry("Show Numbered", "5")
     /// ⌘+ / ⌘- are the one exception to "no punctuation" (see
     /// `layoutExceptions`): every Mac app zooms with them, and
     /// `MacThumbnailZoom.steps(characters:keyCode:modifiers:)` matches them
@@ -261,7 +262,7 @@ enum ShortcutCatalog {
             return [newProject, shortcuts]
         case .grid:
             return [moveFocus, extendSelection, openLoupe, toggleNumber, numberSelection, moveNumber, selectAll, deselectAll, clearSelection,
-                    undo, removeFromProject, showAll, showPicks, showNotPicks, showRejects,
+                    undo, removeFromProject, showAll, showPicks, showNotPicks, showRejects, showNumbered,
                     largerThumbnails, smallerThumbnails, pinchThumbnails, copyOriginals, dragOut]
         case .list:
             return [asGrid, asList, gridListKeys, listMove, listExtend, openLoupe, toggleNumber, numberSelection, moveNumber, moveNumberList, listSort, copyOriginals, dragOut]

@@ -95,6 +95,7 @@ struct SelectaCommands: Commands {
             item(ShortcutCatalog.showPicks, folder(.picks))
             item(ShortcutCatalog.showNotPicks, folder(.notPicks))
             item(ShortcutCatalog.showRejects, folder(.rejects))
+            item(ShortcutCatalog.showNumbered, folder(.numbered))
             Divider()
             layoutItem(ShortcutCatalog.asGrid, .grid)
             layoutItem(ShortcutCatalog.asList, .list)

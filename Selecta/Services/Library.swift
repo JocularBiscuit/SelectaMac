@@ -27,8 +27,15 @@ final class Library {
     /// Sub-view within an open project: everything, or the automatic
     /// Picks/Rejects smart folders (derived from each item's flag — no
     /// separate assignment step).
-    enum ProjectFolder: Equatable { case all, picks, notPicks, rejects }
+    enum ProjectFolder: Equatable { case all, picks, notPicks, rejects, numbered }
     var projectFolder: ProjectFolder = .all { didSet { pruneSelectionToFiltered() } }
+
+    /// True while the photos on screen are in posting order (1, 2, 3 …): the
+    /// Numbered tab, or the Number sort ascending. Only then can dragging a
+    /// photo mean "put it here in the order".
+    var isShowingPostingOrder: Bool {
+        openedProject != nil && (projectFolder == .numbered || (sortKey == .postingOrder && sortAscending))
+    }
 
     /// Filters shown only while picking photos from a source (`.select`
     /// mode) — narrowing a big album down before adding to a project.
@@ -255,6 +262,7 @@ final class Library {
             case .picks: if item.flag != .pick { return false }
             case .notPicks: if item.flag == .pick { return false }
             case .rejects: if item.flag != .reject { return false }
+            case .numbered: if item.postOrder == nil { return false }
             }
             if browseMode == .select {
                 switch galleryMediaFilter {
@@ -283,6 +291,12 @@ final class Library {
             case .dateTaken:
                 result.sort { $0.fileDate > $1.fileDate }
             }
+            return result
+        }
+        // The Numbered tab is the posting order itself: always 1, 2, 3 …,
+        // whatever the sort menu says.
+        if projectFolder == .numbered, openedProject != nil {
+            result.sort { ($0.postOrder ?? .max, $0.baseName) < ($1.postOrder ?? .max, $1.baseName) }
             return result
         }
         result.sort { a, b in

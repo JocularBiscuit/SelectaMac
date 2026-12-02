@@ -15,7 +15,7 @@ Selecta is a culling app for the Mac in the spirit of Adobe Bridge and Photo Mec
 - 🗂️ **Projects.** One per trip, shoot or post. Rename, sort the sidebar (Recently Opened, Newest, Oldest, Name, Most Photos), names are unique, and deleting always asks first (Return means Cancel).
 - 📥 **Two sources, read in place.** Browse any Photos album (Recently Added or Date Taken order, RAW / Normal and photo / video filters), or add a folder or SD card. RAW+JPEG pairs (`DSC01234.ARW` + `DSC01234.JPG`) show as one shot. 28 RAW formats from all major camera makers.
 - 🖼️ **Grid or list.** A thumbnail grid with drag-to-select, or a Bridge-style list with a large preview beside it. List columns: Name, Date, Size, Type, Rating, Label, Flag, No., Camera, Resolution. Click a header to sort; columns drop out gracefully when the window gets narrow.
-- 📁 **Tabs and filters.** All / Picks / Not Picks / Rejects tabs, plus filters for rating (★1+ to ★5+, Unrated), flag and file type, and sorting by capture time, filename, rating, type, camera or posting order.
+- 📁 **Tabs and filters.** All / Picks / Not Picks / Rejects / Numbered tabs (Numbered always shows the posting order 1, 2, 3 …), plus filters for rating (★1+ to ★5+, Unrated), flag and file type, and sorting by capture time, filename, rating, type, camera or posting order.
 - ⭐ **Cull at speed.** 0 to 5 stars, pick / reject flags, Lightroom color labels, with undo. All from the keyboard.
 - 🔍 **Loupe.** Full-size view with zoom to 100%, filmstrip, RGB histogram, info overlay and a Details panel (camera, lens, exposure, dimensions, dates) with a location mini map. Videos play with sound.
 - 🔢 **Posting order.** Turn on **Number** (⇧⌘N) and click photos in the order you'll post them, like picking photos for an Instagram post: a click adds the next number, another click removes it and the later ones move up. Outside numbering mode a click only selects. **P** and **X** toggle: pressing them on an already picked or rejected photo removes the flag. Sorted by Number, drag photos in the grid to reorder. The **Arrange** sheet shows the order as a grid or list to drag around, **Preview** shows it as a Story, a carousel Post (4:5, 1:1 or original crop) or your Profile grid, and **Share Numbered in Order** sends them off in sequence. A typed number inserts the photo at that place and the rest shift one later, so the order is always 1…N.
@@ -55,6 +55,7 @@ The full list is always one key away under **Help ▸ Keyboard Shortcuts (⇧⌘
 | Show Picks | ⌘2 |
 | Show Not Picks | ⌘3 |
 | Show Rejects | ⌘4 |
+| Show Numbered | ⌘5 |
 | Larger Thumbnails | ⌘+ |
 | Smaller Thumbnails | ⌘- |
 | Thumbnail size | Pinch |
