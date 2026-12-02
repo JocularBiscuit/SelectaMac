@@ -218,6 +218,26 @@ final class DragReorderAndNumberedTests: XCTestCase {
         XCTAssertEqual(MacArrangeMove.rowSlot(y: -40, rowHeight: 56, count: 5), 0)
     }
 
+    /// The sheet's gesture space starts at the padded grid's corner, so a
+    /// press on tile 2 dragged left past tile 1's left half lands in slot 0.
+    func testArrangeSheetDragFromTileTwoToFront() {
+        let m = MacArrangeGridMetrics(width: 760)
+        let pad = MacArrangeGridMetrics.padding, gap = MacArrangeGridMetrics.spacing
+        let cell = m.cellWidth, y = pad + m.tileHeight / 2
+        let start = CGPoint(x: pad + (cell + gap) + cell / 2, y: y)
+        XCTAssertEqual(m.tileIndex(at: start, count: 8), 1)
+        XCTAssertEqual(m.slot(at: CGPoint(x: pad + cell / 2 - 1, y: y), count: 8), 0)
+        XCTAssertEqual(MacArrangeMove.sequence(ids: ["a", "b", "c"], moved: "b", to: 0), ["b", "a", "c"])
+        // Outside the padded grid no tile is picked up.
+        XCTAssertNil(m.tileIndex(at: CGPoint(x: pad - 2, y: y), count: 8))
+    }
+
+    func testArrangeListRowIndex() {
+        XCTAssertEqual(MacArrangeMove.rowIndex(y: 60, rowHeight: 56, count: 3), 1)
+        XCTAssertNil(MacArrangeMove.rowIndex(y: -1, rowHeight: 56, count: 3))
+        XCTAssertNil(MacArrangeMove.rowIndex(y: 170, rowHeight: 56, count: 3))
+    }
+
     func testArrangeMoveRenumbersTheProject() throws {
         let (library, _) = try makeLibrary(["A", "B", "C"], numbered: ["A", "B", "C"])
         let ids = try XCTUnwrap(MacArrangeMove.sequence(ids: library.numberedItems.map(\.id), moved: "t|C", to: 0))

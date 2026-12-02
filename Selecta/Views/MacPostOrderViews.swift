@@ -615,6 +615,8 @@ private struct MacArrangeGrid: View {
     @State private var draggingID: String?
     @State private var insertIndex: Int?
     @State private var gridWidth: CGFloat = 0
+    /// Tile index under the mouse-down (-1: none) while the button is down.
+    @State private var pressStart: Int?
     /// Resets a dragging state whose gesture was cancelled (no `onEnded`).
     @GestureState private var isPressing = false
 
@@ -648,21 +650,18 @@ private struct MacArrangeGrid: View {
                 }
                 .padding(MacArrangeGridMetrics.padding)
                 .coordinateSpace(name: space)
-                .background {
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { gridWidth = geo.size.width }
-                            .onChange(of: geo.size.width) { _, w in gridWidth = w }
-                    }
-                }
+                .background(MacWidthReader(width: $gridWidth))
                 // The same pointer approach as the project grid (not the
-                // system drag and drop, which proved unreliable): a drag
-                // past 4 pt picks up the tile under the press, the gap
-                // nearest the pointer shows the insertion bar, letting go
-                // drops it there. Clicks (⊖, context menu) pass through.
+                // system drag and drop, which proved unreliable): ONE
+                // zero-distance gesture on the content that acts on
+                // mouse-down (a minimum distance let the ScrollView win
+                // the press in the sheet). Past the click slop it picks up
+                // the tile under the press, the gap nearest the pointer
+                // shows the insertion bar, letting go drops it there.
+                // ⊖ and the context menu are children and keep their clicks.
                 .gesture(reorderGesture)
                 .onChange(of: isPressing) { _, pressing in
-                    if !pressing { draggingID = nil; insertIndex = nil }
+                    if !pressing { pressStart = nil; draggingID = nil; insertIndex = nil }
                 }
 
                 Text("Drag a photo between two others to slot it in; the rest renumber. ⊖ takes one out of the order.")
@@ -673,23 +672,28 @@ private struct MacArrangeGrid: View {
                     .padding(.bottom, 14)
             }
         }
+        .scrollDisabled(draggingID != nil)
         .animation(nil, value: numbered.map(\.id))
         .animation(nil, value: insertIndex)
     }
 
     private var reorderGesture: some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .named(space))
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
             .updating($isPressing) { _, state, _ in state = true }
             .onChanged { value in
-                if draggingID == nil {
-                    guard let start = metrics.tileIndex(at: value.startLocation, count: numbered.count) else { return }
-                    draggingID = numbered[start].id
+                // A mouse-down always starts a new press (see the project grid).
+                if NSApp.currentEvent?.type == .leftMouseDown { pressStart = nil; draggingID = nil; insertIndex = nil }
+                if pressStart == nil {
+                    pressStart = metrics.tileIndex(at: value.startLocation, count: numbered.count) ?? -1
                 }
+                guard let start = pressStart, numbered.indices.contains(start),
+                      !MacGridClick.isClick(translation: value.translation) || draggingID != nil else { return }
+                if draggingID == nil { draggingID = numbered[start].id }
                 let slot = metrics.slot(at: value.location, count: numbered.count)
                 if slot != insertIndex { insertIndex = slot }
             }
             .onEnded { value in
-                defer { draggingID = nil; insertIndex = nil }
+                defer { pressStart = nil; draggingID = nil; insertIndex = nil }
                 guard let id = draggingID, let target = metrics.slot(at: value.location, count: numbered.count) else { return }
                 move(id, to: target)
             }
@@ -786,6 +790,13 @@ enum MacArrangeMove {
         return result
     }
 
+    /// The row under a vertical position (nil above the first or below the last).
+    static func rowIndex(y: CGFloat, rowHeight: CGFloat, count: Int) -> Int? {
+        guard y >= 0 else { return nil }
+        let row = Int(y / rowHeight)
+        return row < count ? row : nil
+    }
+
     /// The gap (0…count) nearest a vertical position in a list of fixed-height rows.
     static func rowSlot(y: CGFloat, rowHeight: CGFloat, count: Int) -> Int {
         max(0, min(count, Int((y / rowHeight).rounded())))
@@ -848,6 +859,7 @@ private struct MacArrangeList: View {
     private let space = "arrangeList"
     @State private var draggingID: String?
     @State private var insertIndex: Int?
+    @State private var pressStart: Int?
     @GestureState private var isPressing = false
 
     var body: some View {
@@ -871,7 +883,7 @@ private struct MacArrangeList: View {
                 // pointer to a gap, the bar shows where it lands.
                 .gesture(reorderGesture)
                 .onChange(of: isPressing) { _, pressing in
-                    if !pressing { draggingID = nil; insertIndex = nil }
+                    if !pressing { pressStart = nil; draggingID = nil; insertIndex = nil }
                 }
 
                 Text("Drag a row to change the order. ⊖ takes a photo out; the rest move up.")
@@ -880,6 +892,7 @@ private struct MacArrangeList: View {
                     .padding(.vertical, 14)
             }
         }
+        .scrollDisabled(draggingID != nil)
         .animation(nil, value: numbered.map(\.id))
         .animation(nil, value: insertIndex)
     }
@@ -896,19 +909,22 @@ private struct MacArrangeList: View {
     }
 
     private var reorderGesture: some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .named(space))
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
             .updating($isPressing) { _, state, _ in state = true }
             .onChanged { value in
-                if draggingID == nil {
-                    let row = Int(value.startLocation.y / Self.rowHeight)
-                    guard value.startLocation.y >= 0, numbered.indices.contains(row) else { return }
-                    draggingID = numbered[row].id
+                if NSApp.currentEvent?.type == .leftMouseDown { pressStart = nil; draggingID = nil; insertIndex = nil }
+                if pressStart == nil {
+                    pressStart = MacArrangeMove.rowIndex(y: value.startLocation.y, rowHeight: Self.rowHeight,
+                                                         count: numbered.count) ?? -1
                 }
+                guard let start = pressStart, numbered.indices.contains(start),
+                      !MacGridClick.isClick(translation: value.translation) || draggingID != nil else { return }
+                if draggingID == nil { draggingID = numbered[start].id }
                 let gap = MacArrangeMove.rowSlot(y: value.location.y, rowHeight: Self.rowHeight, count: numbered.count)
                 if gap != insertIndex { insertIndex = gap }
             }
             .onEnded { value in
-                defer { draggingID = nil; insertIndex = nil }
+                defer { pressStart = nil; draggingID = nil; insertIndex = nil }
                 guard let id = draggingID else { return }
                 let gap = MacArrangeMove.rowSlot(y: value.location.y, rowHeight: Self.rowHeight, count: numbered.count)
                 guard let ids = MacArrangeMove.sequence(ids: numbered.map(\.id), moved: id, to: gap) else { return }
