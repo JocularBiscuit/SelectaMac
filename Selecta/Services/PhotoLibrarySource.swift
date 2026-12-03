@@ -364,6 +364,8 @@ final class PhotoLibrarySource {
         var width: Int
         var height: Int
         var isVideo: Bool
+        /// PHAsset.burstIdentifier (iPhone burst), nil when not part of one.
+        var burstID: String? = nil
         /// Original filenames of the asset's resources (only when asked for).
         var filenames: [String]
     }
@@ -389,6 +391,7 @@ final class PhotoLibrarySource {
                     width: asset.pixelWidth,
                     height: asset.pixelHeight,
                     isVideo: asset.mediaType == .video,
+                    burstID: asset.representsBurst ? (asset.burstIdentifier ?? asset.localIdentifier) : asset.burstIdentifier,
                     filenames: names
                 )
                 for asked in askedByUpper[asset.localIdentifier.uppercased()] ?? [] { result[asked] = facts }

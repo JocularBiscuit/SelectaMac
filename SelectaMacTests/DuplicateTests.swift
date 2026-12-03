@@ -11,9 +11,9 @@ final class DuplicateTests: XCTestCase {
     // MARK: Helpers
 
     private func info(_ id: String, asset: String? = nil, paths: [String] = [], names: [String] = [],
-                      second: Int64? = nil, camera: String? = nil, w: Int = 0, h: Int = 0) -> DuplicateInfo {
+                      second: Int64? = nil, camera: String? = nil, w: Int = 0, h: Int = 0, burst: String? = nil) -> DuplicateInfo {
         DuplicateInfo(id: id, assetKey: asset, filePaths: Set(paths), fileNames: Set(names),
-                      captureSecond: second, camera: camera, width: w, height: h)
+                      captureSecond: second, camera: camera, width: w, height: h, burstID: burst)
     }
 
     private func fileItem(_ base: String, ext: String = "jpg", in folder: String = "/photos",
@@ -50,7 +50,7 @@ final class DuplicateTests: XCTestCase {
     }
 
     /// Fake facts by base name, so no file or Photos is read.
-    private func providers(_ table: [String: DuplicateInfo], hashes: [String: UInt64] = [:]) -> DuplicateProviders {
+    private func providers(_ table: [String: DuplicateInfo], hashes: [String: ImageHash] = [:]) -> DuplicateProviders {
         DuplicateProviders(
             infos: { items, _ in
                 Dictionary(uniqueKeysWithValues: items.map { item in
@@ -60,6 +60,7 @@ final class DuplicateTests: XCTestCase {
                         info.camera = t.camera ?? info.camera
                         info.width = t.width
                         info.height = t.height
+                        info.burstID = t.burstID
                     }
                     return (item.id, info)
                 })
@@ -108,33 +109,96 @@ final class DuplicateTests: XCTestCase {
     // MARK: Same content
 
     func testSameContentIncludesDownscaledExport() {
-        let original = info("heic", second: 500, camera: "ILCE-7M4", w: 6000, h: 4000)
-        let export = info("jpg", second: 500, camera: "ILCE-7M4", w: 2048, h: 1365)   // 1.5004 vs 1.5
+        let original = info("heic", names: ["img_1.heic"], second: 500, camera: "ILCE-7M4", w: 6000, h: 4000)
+        let export = info("jpg", names: ["img_1.jpg"], second: 500, camera: "ILCE-7M4", w: 2048, h: 1365)   // 1.5004 vs 1.5
         let groups = DuplicateMatcher.group([original, export], hashes: nil)
         XCTAssertEqual(groups.count, 1)
         XCTAssertEqual(groups[0].kind, .sameContent)
     }
 
     func testSameContentRulesRejectOtherCameraAspectOrSecond() {
-        let base = info("a", second: 500, camera: "A7", w: 6000, h: 4000)
-        XCTAssertTrue(DuplicateMatcher.group([base, info("b", second: 500, camera: "Z6", w: 6000, h: 4000)], hashes: nil).isEmpty)
-        XCTAssertTrue(DuplicateMatcher.group([base, info("b", second: 500, camera: "A7", w: 4000, h: 4000)], hashes: nil).isEmpty)
-        XCTAssertTrue(DuplicateMatcher.group([base, info("b", second: 501, camera: "A7", w: 6000, h: 4000)], hashes: nil).isEmpty)
+        let base = info("a", names: ["a.arw"], second: 500, camera: "A7", w: 6000, h: 4000)
+        func other(second: Int64 = 500, camera: String? = "A7", w: Int = 6000, h: Int = 4000) -> DuplicateInfo {
+            info("b", names: ["a.jpg"], second: second, camera: camera, w: w, h: h)
+        }
+        XCTAssertTrue(DuplicateMatcher.group([base, other(camera: "Z6")], hashes: nil).isEmpty)
+        XCTAssertTrue(DuplicateMatcher.group([base, other(w: 4000, h: 4000)], hashes: nil).isEmpty)
+        XCTAssertTrue(DuplicateMatcher.group([base, other(w: 6000, h: 4100)], hashes: nil).isEmpty, "aspect beyond 1%")
+        XCTAssertTrue(DuplicateMatcher.group([base, other(second: 501)], hashes: nil).isEmpty)
         // Unknown camera (a Photos asset) does not block a match.
-        XCTAssertEqual(DuplicateMatcher.group([base, info("b", second: 500, camera: nil, w: 3000, h: 2000)], hashes: nil).count, 1)
+        XCTAssertEqual(DuplicateMatcher.group([base, other(camera: nil, w: 3000, h: 2000)], hashes: nil).count, 1)
     }
 
     func testHashSeparatesBurstFramesFromCopies() {
-        let a = info("a", second: 9, camera: "A7", w: 6000, h: 4000)
-        let b = info("b", second: 9, camera: "A7", w: 3000, h: 2000)
-        let c = info("c", second: 9, camera: "A7", w: 6000, h: 4000)
-        let hashes: [String: UInt64] = ["a": 0xFFFF_0000_FFFF_0000, "b": 0xFFFF_0000_FFFF_0003, "c": 0x0000_FFFF_0000_FFFF]
+        let a = info("a", names: ["a.arw"], second: 9, camera: "A7", w: 6000, h: 4000)
+        let b = info("b", names: ["a.jpg"], second: 9, camera: "A7", w: 3000, h: 2000)
+        let c = info("c", names: ["c.jpg"], second: 9, camera: "A7", w: 6000, h: 4000)
+        let hashes: [String: ImageHash] = ["a": 0xFFFF_0000_FFFF_0000, "b": 0xFFFF_0000_FFFF_0003, "c": 0x0000_FFFF_0000_FFFF]
         let groups = DuplicateMatcher.group([a, b, c], hashes: hashes)
         XCTAssertEqual(groups.map { Set($0.ids) }, [["a", "b"]], "c is another frame of the burst")
         // A missing hash never matches.
         XCTAssertTrue(DuplicateMatcher.group([a, b], hashes: ["a": 1]).isEmpty)
         // Only photos in a candidate group are worth hashing.
-        XCTAssertEqual(DuplicateMatcher.hashCandidates([a, b, info("z", second: 77, camera: "A7", w: 6000, h: 4000)]), ["a", "b"])
+        XCTAssertEqual(DuplicateMatcher.hashCandidates([a, b, info("z", names: ["z.jpg"], second: 77, camera: "A7", w: 6000, h: 4000)]), ["a", "b"])
+    }
+
+    // MARK: Series, bursts and the stricter same-content rules
+
+    /// The live case: three different iPhone shots (own IMG numbers) in one second.
+    func testSeriesOfSeparatePhotosAssetsIsNotDuplicates() {
+        let infos = ["6188", "6187", "6186"].map {
+            info("IMG_\($0)", asset: "asset-\($0)", names: ["img_\($0).heic"], second: 700, w: 4032, h: 3024)
+        }
+        let hashes: [String: ImageHash] = ["IMG_6188": 0x00FF_00FF_00FF_00FF, "IMG_6187": 0x00FF_00FF_00FF_00FD, "IMG_6186": 0x00FF_00FF_00FF_00FF]
+        XCTAssertTrue(DuplicateMatcher.group(infos, hashes: hashes).isEmpty)
+        XCTAssertTrue(DuplicateMatcher.group(infos, hashes: nil).isEmpty)
+    }
+
+    func testBurstFramesAreNeverDuplicatesOfEachOther() {
+        let a = info("a", names: ["a.heic"], second: 5, w: 4032, h: 3024, burst: "B1")
+        let b = info("b", names: ["b.jpg"], second: 5, w: 4032, h: 3024, burst: "B1")
+        XCTAssertTrue(DuplicateMatcher.group([a, b], hashes: [:]).isEmpty)
+        XCTAssertTrue(DuplicateMatcher.group([a, b], hashes: ["a": 3, "b": 3]).isEmpty)
+        // Without the burst id the same pair is a copy in another format.
+        var c = b; c.burstID = nil
+        var d = a; d.burstID = nil
+        XCTAssertEqual(DuplicateMatcher.group([d, c], hashes: ["a": 3, "b": 3]).count, 1)
+    }
+
+    func testHeicOriginalAndJpgExportOfSameStem() {
+        let heic = info("h", names: ["img_7.heic"], second: 9, w: 4032, h: 3024)
+        let jpg = info("j", names: ["img_7.jpg"], second: 9, w: 2016, h: 1512)
+        let groups = DuplicateMatcher.group([heic, jpg], hashes: ["h": 0xF0F0, "j": 0xF0F1])
+        XCTAssertEqual(groups.map(\.kind), [.sameContent])
+    }
+
+    func testPhotosAssetAndExportedFileNearIdenticalHash() {
+        let asset = info("a", asset: "x", second: 9, w: 4032, h: 3024)
+        let file = info("f", paths: ["/e/shot.jpg"], names: ["shot.jpg"], second: 9, w: 4032, h: 3024)
+        XCTAssertEqual(DuplicateMatcher.group([asset, file], hashes: ["a": 0xAAAA, "f": 0xAAAB]).count, 1)
+        // Far apart in either fingerprint: another frame, not a copy.
+        XCTAssertTrue(DuplicateMatcher.group([asset, file], hashes: ["a": 0xAAAA, "f": 0xAA00]).isEmpty, "4 bits apart")
+        XCTAssertTrue(DuplicateMatcher.group([asset, file], hashes: [
+            "a": ImageHash(d: 0xAAAA, a: 0), "f": ImageHash(d: 0xAAAA, a: 0xFF)]).isEmpty, "second check rejects")
+    }
+
+    func testRawAndJpegExportOfSameShot() {
+        let raw = info("r", paths: ["/c/dsc_1.arw"], names: ["dsc_1.arw"], second: 20, camera: "A7", w: 6000, h: 4000)
+        let jpg = info("j", paths: ["/e/dsc_1.jpg"], names: ["dsc_1.jpg"], second: 20, camera: "A7", w: 3000, h: 2000)
+        XCTAssertEqual(DuplicateMatcher.group([raw, jpg], hashes: ["r": 9, "j": 9]).count, 1)
+    }
+
+    func testSameFormatNeedsCopyLikeName() {
+        func pair(_ n1: String, _ n2: String) -> Int {
+            DuplicateMatcher.group([info("1", names: [n1], second: 3, w: 4000, h: 3000),
+                                    info("2", names: [n2], second: 3, w: 4000, h: 3000)], hashes: ["1": 1, "2": 1]).count
+        }
+        XCTAssertEqual(pair("img_1.jpg", "img_2.jpg"), 0)
+        XCTAssertEqual(pair("img_1.jpg", "img_1 copy.jpg"), 1)
+        XCTAssertEqual(pair("img_1.jpg", "img_1-1.jpg"), 1)
+        XCTAssertEqual(pair("img_1.jpg", "img_1_edit.jpg"), 1)
+        XCTAssertEqual(pair("img_1.jpg", "img_1-export.jpg"), 1)
+        XCTAssertEqual(pair("img_1.jpg", "img_12.jpg"), 0, "a longer number is another photo")
     }
 
     func testPerceptualHashSurvivesDownscaling() throws {
@@ -157,7 +221,7 @@ final class DuplicateTests: XCTestCase {
     }
 
     func testScannerHashesOnlyCandidates() async {
-        let items = [fileItem("A"), fileItem("B"), fileItem("C")]
+        let items = [fileItem("A", ext: "heic"), fileItem("B"), fileItem("C", ext: "heic")]
         let table: [String: DuplicateInfo] = [
             "a": info("", second: 1, camera: "X", w: 600, h: 400),
             "b": info("", second: 1, camera: "X", w: 300, h: 200),

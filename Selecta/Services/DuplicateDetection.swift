@@ -8,9 +8,12 @@ import ImageIO
 //  - exact: the same photo twice. Same Photos asset, same file path, or the
 //    same shot as a file and as a Photos asset (original filename + capture
 //    second + pixel size).
-//  - same content: the same shot in different files or formats (HEIC original
-//    and an exported JPG, maybe downscaled). Same capture second, compatible
-//    camera and aspect ratio, confirmed by a small perceptual hash.
+//  - same content: one shot stored twice in a different form (HEIC original
+//    and an exported JPG, RAW and its JPEG export, a Photos asset and an
+//    exported file, a file and its "copy"). Same capture second, compatible
+//    camera, aspect ratio within 1%, and two near-identical perceptual
+//    hashes (dHash and aHash, distance <= 2). Series and bursts (separate
+//    Photos assets, or shared burst id) are never duplicates.
 //
 // Everything that decides is pure (`DuplicateMatcher`, `DuplicateRanking`,
 // `DuplicateReviewPlan`) so it is testable without Photos or files. Reading
@@ -33,9 +36,12 @@ struct DuplicateInfo: Equatable, Sendable {
     var width = 0
     var height = 0
     var isVideo = false
+    /// iPhone burst identifier (PHAsset.burstIdentifier).
+    var burstID: String?
 
     init(id: String, assetKey: String? = nil, filePaths: Set<String> = [], fileNames: Set<String> = [],
-         captureSecond: Int64? = nil, camera: String? = nil, width: Int = 0, height: Int = 0, isVideo: Bool = false) {
+         captureSecond: Int64? = nil, camera: String? = nil, width: Int = 0, height: Int = 0, isVideo: Bool = false,
+         burstID: String? = nil) {
         self.id = id
         self.assetKey = assetKey
         self.filePaths = filePaths
@@ -45,6 +51,7 @@ struct DuplicateInfo: Equatable, Sendable {
         self.width = width
         self.height = height
         self.isVideo = isVideo
+        self.burstID = burstID
     }
 
     var hasSize: Bool { width > 0 && height > 0 }
@@ -82,9 +89,14 @@ struct DuplicateGroup: Equatable, Sendable {
 enum DuplicateMatcher {
     /// Aspect ratios (long side / short side) within this relative distance
     /// count as the same framing, so downscaled exports still match.
-    static let aspectTolerance = 0.02
-    /// dHash distance (of 64 bits) up to which two thumbnails are one image.
-    static let maxHashDistance = 6
+    static let aspectTolerance = 0.01
+    /// dHash and aHash distance (of 64 bits each) up to which two thumbnails
+    /// are one image. Tight on purpose: a burst or quick series differs by
+    /// more than this, a re-encoded copy does not.
+    static let maxHashDistance = 2
+
+    private static let copyMarker = try! NSRegularExpression(
+        pattern: #"^([ _-]*(\(\d+\)|copy( \d+)?|edit(ed)?|export(ed)?|small|web)|[ _-]+\d{1,2})$"#)
 
     private struct UnionFind {
         var parent: [Int]
@@ -130,13 +142,51 @@ enum DuplicateMatcher {
         return !a.fileNames.isDisjoint(with: b.fileNames) && sameSize(a, b)
     }
 
-    static func isSameContent(_ a: DuplicateInfo, _ b: DuplicateInfo, hashes: [String: UInt64]?) -> Bool {
+    private static func extensions(_ info: DuplicateInfo) -> Set<String> {
+        Set(info.fileNames.compactMap { name -> String? in
+            let ext = (name as NSString).pathExtension.lowercased()
+            return ext.isEmpty ? nil : (ext == "jpeg" ? "jpg" : ext)
+        })
+    }
+
+    private static func stems(_ info: DuplicateInfo) -> Set<String> {
+        Set(info.fileNames.map { ($0 as NSString).deletingPathExtension.lowercased() })
+    }
+
+    /// One stem is the other plus a copy / export marker (" copy", "-1",
+    /// "_edit", "-export" ...).
+    static func looksLikeCopy(_ a: DuplicateInfo, _ b: DuplicateInfo) -> Bool {
+        func isCopy(_ long: String, of short: String) -> Bool {
+            guard long.count > short.count, long.hasPrefix(short) else { return false }
+            let rest = String(long.dropFirst(short.count))
+            return copyMarker.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)) != nil
+        }
+        for x in stems(a) { for y in stems(b) where isCopy(x, of: y) || isCopy(y, of: x) { return true } }
+        return false
+    }
+
+    /// Stored in a different form: other source (Photos vs file), other
+    /// format, or a name that looks like a copy of the other.
+    static func differentForm(_ a: DuplicateInfo, _ b: DuplicateInfo) -> Bool {
+        if (a.assetKey == nil) != (b.assetKey == nil) { return true }
+        let ea = extensions(a), eb = extensions(b)
+        if !ea.isEmpty, !eb.isEmpty, ea != eb { return true }
+        return looksLikeCopy(a, b)
+    }
+
+    static func isSameContent(_ a: DuplicateInfo, _ b: DuplicateInfo, hashes: [String: ImageHash]?) -> Bool {
         guard !a.isVideo, !b.isVideo,
               let sa = a.captureSecond, sa == b.captureSecond,
               compatibleCamera(a, b), similarAspect(a, b) else { return false }
+        // Two separate Photos assets are different shots, never one stored twice.
+        if a.assetKey != nil, b.assetKey != nil { return false }
+        // Burst frames are never duplicates of each other.
+        if a.burstID != nil, b.burstID != nil { return false }
+        guard differentForm(a, b) else { return false }
         if let hashes {
             guard let ha = hashes[a.id], let hb = hashes[b.id] else { return false }
-            return PerceptualHash.distance(ha, hb) <= maxHashDistance
+            return PerceptualHash.distance(ha.d, hb.d) <= maxHashDistance
+                && PerceptualHash.distance(ha.a, hb.a) <= maxHashDistance
         }
         return true
     }
@@ -145,7 +195,7 @@ enum DuplicateMatcher {
     /// to find which photos are worth hashing); otherwise both photos need a
     /// hash within `maxHashDistance`. A group is `.exact` when only exact
     /// links join it, `.sameContent` as soon as one other link does.
-    static func group(_ infos: [DuplicateInfo], hashes: [String: UInt64]?) -> [DuplicateGroup] {
+    static func group(_ infos: [DuplicateInfo], hashes: [String: ImageHash]?) -> [DuplicateGroup] {
         guard infos.count > 1 else { return [] }
         var uf = UnionFind(infos.count)
         var exactOnly = UnionFind(infos.count)
@@ -209,7 +259,37 @@ enum DuplicateMatcher {
 
 // MARK: - Perceptual hash
 
+/// Two small fingerprints of one image: difference hash and average hash.
+struct ImageHash: Equatable, Sendable, ExpressibleByIntegerLiteral {
+    var d: UInt64
+    var a: UInt64
+    init(d: UInt64, a: UInt64) { self.d = d; self.a = a }
+    /// Both fingerprints the same value (handy in tests).
+    init(integerLiteral value: UInt64) { d = value; a = value }
+}
+
 enum PerceptualHash {
+    /// 64-bit average hash: the image as 8x8 grey, one bit per "pixel
+    /// brighter than the mean".
+    static func aHash(_ image: CGImage) -> UInt64? {
+        let n = 8
+        var pixels = [UInt8](repeating: 0, count: n * n)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
+            return true
+        }
+        guard drawn else { return nil }
+        let mean = pixels.reduce(0) { $0 + Int($1) } / pixels.count
+        var hash: UInt64 = 0
+        for (i, p) in pixels.enumerated() where Int(p) > mean { hash |= 1 << UInt64(i) }
+        return hash
+    }
+
     /// 64-bit difference hash: the image as 9x8 grey, one bit per
     /// "left pixel brighter than its right neighbour".
     static func dHash(_ image: CGImage) -> UInt64? {
@@ -381,7 +461,7 @@ struct DuplicateProviders: Sendable {
     /// Facts for these photos. `needsAssetNames`: also read Photos original
     /// filenames (only worth it when files and assets are mixed).
     var infos: @Sendable (_ items: [CardItem], _ needsAssetNames: Bool) async -> [String: DuplicateInfo]
-    var hashes: @Sendable (_ items: [CardItem]) async -> [String: UInt64]
+    var hashes: @Sendable (_ items: [CardItem]) async -> [String: ImageHash]
 
     static let live = DuplicateProviders(
         infos: { items, needsNames in await DuplicateLive.infos(items, needsAssetNames: needsNames) },
@@ -393,16 +473,16 @@ private final class DuplicateCache: @unchecked Sendable {
     static let shared = DuplicateCache()
     private let lock = NSLock()
     private var infos: [String: DuplicateInfo] = [:]
-    private var hashes: [String: UInt64] = [:]
+    private var hashes: [String: ImageHash] = [:]
 
     /// A key that changes when the photo behind an id does.
     static func key(_ item: CardItem) -> String {
         "\(item.id)|\(item.previewURL?.path ?? "")|\(item.totalSize)|\(item.assetLocalID ?? "")"
     }
     func info(_ key: String) -> DuplicateInfo? { lock.lock(); defer { lock.unlock() }; return infos[key] }
-    func hash(_ key: String) -> UInt64? { lock.lock(); defer { lock.unlock() }; return hashes[key] }
+    func hash(_ key: String) -> ImageHash? { lock.lock(); defer { lock.unlock() }; return hashes[key] }
     func store(info: DuplicateInfo, key: String) { lock.lock(); infos[key] = info; lock.unlock() }
-    func store(hash: UInt64, key: String) { lock.lock(); hashes[key] = hash; lock.unlock() }
+    func store(hash: ImageHash, key: String) { lock.lock(); hashes[key] = hash; lock.unlock() }
 }
 
 private enum DuplicateLive {
@@ -429,6 +509,7 @@ private enum DuplicateLive {
                     info.width = fact.width
                     info.height = fact.height
                     info.isVideo = fact.isVideo
+                    info.burstID = fact.burstID
                     info.fileNames = Set(fact.filenames.map { $0.lowercased() })
                 }
                 if info.captureSecond == nil { info.captureSecond = DuplicateInfo.second(of: item.fileDate) }
@@ -468,24 +549,26 @@ private enum DuplicateLive {
         return out
     }
 
-    static func hashes(_ items: [CardItem]) async -> [String: UInt64] {
-        var out: [String: UInt64] = [:]
+    static func hashes(_ items: [CardItem]) async -> [String: ImageHash] {
+        var out: [String: ImageHash] = [:]
         var index = 0
         while index < items.count, !Task.isCancelled {
             let chunk = Array(items[index..<min(index + 6, items.count)])
             index += chunk.count
-            let found = await withTaskGroup(of: (String, UInt64?).self) { group -> [(String, UInt64?)] in
+            let found = await withTaskGroup(of: (String, ImageHash?).self) { group -> [(String, ImageHash?)] in
                 for item in chunk {
                     group.addTask {
                         let key = DuplicateCache.key(item)
                         if let cached = DuplicateCache.shared.hash(key) { return (item.id, cached) }
                         guard let image = await ThumbnailStore.shared.thumbnail(for: item, maxPixel: 240),
-                              let cg = image.cgImageCompat, let hash = PerceptualHash.dHash(cg) else { return (item.id, nil) }
+                              let cg = image.cgImageCompat, let d = PerceptualHash.dHash(cg),
+                              let a = PerceptualHash.aHash(cg) else { return (item.id, nil) }
+                        let hash = ImageHash(d: d, a: a)
                         DuplicateCache.shared.store(hash: hash, key: key)
                         return (item.id, hash)
                     }
                 }
-                var all: [(String, UInt64?)] = []
+                var all: [(String, ImageHash?)] = []
                 for await pair in group { all.append(pair) }
                 return all
             }
@@ -534,7 +617,7 @@ enum DuplicateScanner {
 
         let ordered = items.compactMap { infos[$0.id] }
         let candidates = DuplicateMatcher.hashCandidates(ordered)
-        var hashes: [String: UInt64] = [:]
+        var hashes: [String: ImageHash] = [:]
         if !candidates.isEmpty {
             let toHash = items.filter { candidates.contains($0.id) }
             progress(DuplicateProgress(phase: .comparing, done: 0, total: toHash.count))
